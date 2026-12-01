@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐互助播放脚本
 // @namespace    http://tampermonkey.net/
-// @version      4.11.0
+// @version      4.11.1
 // @description  网易云互助播放，支持 LDC 红包、钱包与互助功能。
 // @author       Netease Music Helper
 // @license      Copyright Netease Music Helper
@@ -28,7 +28,7 @@
     if (window.self !== window.top) return;
 
     const SERVICE_ORIGINS = ['https://roiding.dpdns.org', 'https://netease.ran-ding.gq'];
-    const CURRENT_VERSION = '4.11.0';
+    const CURRENT_VERSION = '4.11.1';
     const UPDATE_FALLBACK_URL = 'https://greasyfork.org/scripts';
     const MIN_HELP_TRACK_DURATION_MS = 30 * 1000;
     const LINUXDO_PROBE_SOURCE = 'music-helper-linuxdo-probe';
@@ -1228,6 +1228,20 @@
         if (popup) popup.hidden = true;
     }
 
+    function bindRedPacketPopupControls() {
+        document.getElementById('red-packets-refresh').onclick = () => void refreshRedPackets();
+        document.getElementById('red-packets-close').onclick = closeRedPacketPopup;
+        document.getElementById('red-packets-popup').addEventListener('keydown', (event) => {
+            if (event.key === 'Tab') {
+                const controls = [...document.getElementById('red-packets-popup').querySelectorAll('button:not([disabled])')];
+                const first = controls[0];
+                const last = controls[controls.length - 1];
+                if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+                else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+            }
+        });
+    }
+
     function unseenRedPackets(campaigns) {
         const userId = redPacketNotificationUserId || redPacketCheckedUserId;
         if (!userId) return campaigns;
@@ -1420,7 +1434,7 @@
             document.getElementById('red-packets-close').focus();
         }
         if (!campaigns.length) {
-            popup.hidden = true;
+            if (!popup.hidden) container.textContent = '当前红包已领完或已结束，暂无可领取的红包。你可以刷新状态或点击右上角关闭。';
             return;
         }
         container.innerHTML = campaigns.map((campaign) => {
@@ -2178,21 +2192,7 @@
             button.onclick = () => activateHelperTab(button.dataset.helperTab);
         });
         activateHelperTab(savedTab, false);
-        document.getElementById('red-packets-refresh').onclick = () => void refreshRedPackets();
-        document.getElementById('red-packets-close').onclick = closeRedPacketPopup;
-        document.getElementById('red-packets-popup').addEventListener('click', (event) => {
-            if (event.target.id === 'red-packets-popup') closeRedPacketPopup();
-        });
-        document.getElementById('red-packets-popup').addEventListener('keydown', (event) => {
-            if (event.key === 'Escape') closeRedPacketPopup();
-            if (event.key === 'Tab') {
-                const controls = [...document.getElementById('red-packets-popup').querySelectorAll('button:not([disabled])')];
-                const first = controls[0];
-                const last = controls[controls.length - 1];
-                if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-                else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-            }
-        });
+        bindRedPacketPopupControls();
 
         const merchantHelpButton = document.getElementById('merchant-help-btn');
         const merchantHelpPopover = document.getElementById('merchant-help-popover');

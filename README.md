@@ -100,6 +100,12 @@ adjustments. Already-claimed packets still do not trigger another automatic popu
 
 ## Realtime Red Packets and Receipts (4.11.0)
 
+Version 4.11.1 keeps an open packet popup visible when clicking outside it or
+pressing Escape. Only the explicit close button dismisses it during normal use;
+refreshing an exhausted/ended packet shows an empty-state message instead of
+closing it. Keyboard focus remains trapped in the dialog. Logout/account changes
+still clear private content. Intentionally dismissed packets are not reprompted.
+
 - New packets arrive through a scoped authenticated WebSocket, with exponential
   reconnect backoff, heartbeat and catch-up on visibility/reconnection.
 - Scheduled packets are invisible until their start; the backend enforces start,
