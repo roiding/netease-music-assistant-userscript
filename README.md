@@ -120,7 +120,19 @@ to consumer clients or shown in cards; only the user's own assigned amount is
 displayed. Previously unshown sold-out/ended packets also open once with their
 status. Rendering a visible card records it locally and acknowledges it per
 account on the server; future scheduled packets remain hidden. Previously shown
-packets remain suppressed, including local records from earlier releases.
+packets remain suppressed.
+
+Version 4.11.4 renders one packet per page with previous/next buttons, instead of
+stacking every packet in a long scrolling list. Only cards actually visited
+advance a single per-account publication cursor; closing midway preserves later
+unseen packets. Local ID arrays are compacted and removed, and the server replaces
+per-campaign view rows with one cursor per user. Publication time, not creation
+time, orders scheduled packets. Refreshes preserve the current card.
+Packets more than 72 hours past their end never appear, regardless of whether
+the user has seen/claimed them. This hides old history from new users without
+deleting claims, payouts or admin records. On very small screens a single long
+card can still scroll for accessibility; the number of packets no longer grows
+the dialog height.
 
 - New packets arrive through a scoped authenticated WebSocket, with exponential
   reconnect backoff, heartbeat and catch-up on visibility/reconnection.
