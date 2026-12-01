@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐互助播放脚本
 // @namespace    http://tampermonkey.net/
-// @version      4.10.4
+// @version      4.11.0
 // @description  网易云互助播放，支持 LDC 红包、钱包与互助功能。
 // @author       Netease Music Helper
 // @license      Copyright Netease Music Helper
@@ -28,7 +28,7 @@
     if (window.self !== window.top) return;
 
     const SERVICE_ORIGINS = ['https://roiding.dpdns.org', 'https://netease.ran-ding.gq'];
-    const CURRENT_VERSION = '4.10.4';
+    const CURRENT_VERSION = '4.11.0';
     const UPDATE_FALLBACK_URL = 'https://greasyfork.org/scripts';
     const MIN_HELP_TRACK_DURATION_MS = 30 * 1000;
     const LINUXDO_PROBE_SOURCE = 'music-helper-linuxdo-probe';
@@ -92,6 +92,16 @@
     let creditSpendingBusy = false;
     let redPacketRequestId = 0;
     let redPacketCheckedUserId = '';
+    let redPacketNotificationUserId = '';
+    let redPacketSocket = null;
+    let redPacketConnectionGeneration = 0;
+    let redPacketReconnectTimer = null;
+    let redPacketHeartbeatTimer = null;
+    let redPacketConnectTimer = null;
+    let redPacketReconnectAttempt = 0;
+    let redPacketConnecting = false;
+    let redPacketLastPong = 0;
+    let paymentNotificationRequest = null;
 
     const TAB_INSTANCE_ID = getOrCreateTabInstanceId();
 
@@ -1207,6 +1217,7 @@
 
     function isRedPacketAvailable(campaign) {
         return campaign.status === 'active' && Number(campaign.remainingCount) > 0
+            && (!campaign.startsAt || Date.parse(campaign.startsAt) <= Date.now())
             && (!campaign.expiresAt || Date.parse(campaign.expiresAt) > Date.now())
             && (!campaign.claim || campaign.claim.status === 'failed');
     }
@@ -1215,6 +1226,154 @@
         redPacketRequestId += 1;
         const popup = document.getElementById('red-packets-popup');
         if (popup) popup.hidden = true;
+    }
+
+    function unseenRedPackets(campaigns) {
+        const userId = redPacketNotificationUserId || redPacketCheckedUserId;
+        if (!userId) return campaigns;
+        const key = `musicHelperRedPacketSeen:v1:${userId}`;
+        let local = [];
+        try { local = JSON.parse(localStorage.getItem(key) || '[]'); } catch {}
+        const stored = GM_getValue(key, []);
+        const seen = new Set([...(Array.isArray(local) ? local : []), ...(Array.isArray(stored) ? stored : [])]);
+        const unseen = campaigns.filter((campaign) => !seen.has(campaign.id));
+        if (unseen.length) {
+            for (const campaign of unseen) seen.add(campaign.id);
+            const ids = [...seen].slice(-200);
+            try { localStorage.setItem(key, JSON.stringify(ids)); } catch {}
+            GM_setValue(key, ids);
+        }
+        return unseen;
+    }
+
+    function stopRedPacketNotifications() {
+        redPacketConnectionGeneration++;
+        redPacketConnecting = false;
+        clearTimeout(redPacketReconnectTimer);
+        clearTimeout(redPacketConnectTimer);
+        clearInterval(redPacketHeartbeatTimer);
+        redPacketReconnectTimer = redPacketConnectTimer = redPacketHeartbeatTimer = null;
+        const socket = redPacketSocket;
+        redPacketSocket = null;
+        if (socket) {
+            socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
+            socket.close();
+        }
+    }
+
+    function scheduleRedPacketReconnect() {
+        clearTimeout(redPacketReconnectTimer);
+        if (!GM_getValue(TOKEN_KEY, '') || !redPacketNotificationUserId || navigator.onLine === false) return;
+        const delay = Math.min(60000, 2000 * 2 ** Math.min(redPacketReconnectAttempt++, 5)) + Math.floor(Math.random() * 1000);
+        redPacketReconnectTimer = setTimeout(() => {
+            redPacketReconnectTimer = null;
+            void connectRedPacketNotifications();
+        }, delay);
+    }
+
+    async function connectRedPacketNotifications() {
+        if (redPacketSocket || redPacketConnecting || !redPacketNotificationUserId
+            || !GM_getValue(TOKEN_KEY, '') || navigator.onLine === false || typeof WebSocket !== 'function') return;
+        const generation = redPacketConnectionGeneration;
+        redPacketConnecting = true;
+        try {
+            const data = await callAPI('POST', '/red-packets/notification-ticket', {});
+            if (generation !== redPacketConnectionGeneration || !GM_getValue(TOKEN_KEY, '')) return;
+            if (!data?.ticket || String(data.userId) !== redPacketNotificationUserId) throw new Error('notification_ticket_unavailable');
+            const target = new URL(data.streamUrl);
+            if (target.protocol !== 'wss:' || !SERVICE_ORIGINS.includes(`https://${target.host}`)
+                || target.pathname !== '/api/red-packets/stream' || target.username || target.password || target.search || target.hash) {
+                throw new Error('notification_url_invalid');
+            }
+            target.searchParams.set('ticket', data.ticket);
+            const socket = new WebSocket(target.href);
+            redPacketSocket = socket;
+            const reconnect = () => {
+                if (generation !== redPacketConnectionGeneration || redPacketSocket !== socket) return;
+                stopRedPacketNotifications();
+                scheduleRedPacketReconnect();
+            };
+            redPacketConnectTimer = setTimeout(reconnect, 15000);
+            socket.onopen = () => {
+                if (generation !== redPacketConnectionGeneration) return;
+                clearTimeout(redPacketConnectTimer);
+                redPacketReconnectAttempt = 0;
+                redPacketLastPong = Date.now();
+                redPacketHeartbeatTimer = setInterval(() => {
+                    if (Date.now() - redPacketLastPong > 90000) return reconnect();
+                    try { socket.send('ping'); } catch { reconnect(); }
+                }, 30000);
+                void refreshRedPackets({ openIfAvailable: true, revealPanel: true });
+                void refreshPaymentNotifications();
+            };
+            socket.onmessage = (event) => {
+                if (generation !== redPacketConnectionGeneration || redPacketSocket !== socket) return;
+                if (event.data === 'pong') { redPacketLastPong = Date.now(); return; }
+                if (typeof event.data !== 'string' || event.data.length > 1024) return;
+                const message = safeJSON(event.data);
+                if (message?.type === 'red_packet_available' && /^rpk_[A-Za-z0-9_-]{1,100}$/.test(message.campaignId || '')) {
+                    void refreshRedPackets({ openIfAvailable: true, revealPanel: true });
+                }
+                if (message?.type === 'payment_received') void refreshPaymentNotifications();
+            };
+            socket.onerror = reconnect;
+            socket.onclose = reconnect;
+        } catch {
+            if (generation === redPacketConnectionGeneration) scheduleRedPacketReconnect();
+        } finally {
+            if (generation === redPacketConnectionGeneration) redPacketConnecting = false;
+        }
+    }
+
+    function startRedPacketNotifications(userId) {
+        if (redPacketNotificationUserId !== String(userId)) {
+            stopRedPacketNotifications();
+            redPacketNotificationUserId = String(userId);
+            redPacketReconnectAttempt = 0;
+            const receipts = document.getElementById('helper-payment-notifications');
+            if (receipts) receipts.hidden = true;
+        }
+        void connectRedPacketNotifications();
+        void refreshPaymentNotifications();
+    }
+
+    function resumeRedPacketNotifications() {
+        if (!GM_getValue(TOKEN_KEY, '') || !redPacketNotificationUserId) return;
+        if (redPacketSocket && Date.now() - redPacketLastPong > 90000) stopRedPacketNotifications();
+        void connectRedPacketNotifications();
+        void refreshRedPackets({ openIfAvailable: true, revealPanel: true });
+        void refreshPaymentNotifications();
+    }
+
+    async function refreshPaymentNotifications() {
+        const userId = redPacketNotificationUserId;
+        const token = GM_getValue(TOKEN_KEY, '');
+        const container = document.getElementById('helper-payment-notifications');
+        if (!userId || !token || !container || document.visibilityState === 'hidden' || paymentNotificationRequest === userId) return;
+        paymentNotificationRequest = userId;
+        try {
+            const data = await callAPI('GET', '/notifications/payments');
+            if (userId !== redPacketNotificationUserId || token !== GM_getValue(TOKEN_KEY, '') || document.visibilityState === 'hidden') return;
+            if (!Array.isArray(data?.notifications)) return;
+            const notices = data.notifications.filter((notice) => ['red_packet_paid', 'redemption_paid'].includes(notice.kind));
+            container.hidden = !notices.length;
+            container.innerHTML = '<strong>到账通知</strong>' + notices.map((notice) => `<div class="helper-payment-receipt"><span>${notice.kind === 'red_packet_paid' ? '红包' : 'rcredit 兑换'}已到账</span><b>+ ${escapeHtml(notice.amountLdc)} LDC</b><small>${escapeHtml(new Date(notice.createdAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }))}</small></div>`).join('') + '<button type="button" class="helper-btn helper-btn-ghost">我知道了</button>';
+            container.querySelector('button').onclick = async (event) => {
+                if (userId !== redPacketNotificationUserId || token !== GM_getValue(TOKEN_KEY, '')) return;
+                event.target.disabled = true;
+                try {
+                    const result = await callAPI('POST', '/notifications/payments', { ids: notices.map((notice) => notice.id) });
+                    if (result?.ok && userId === redPacketNotificationUserId) {
+                        container.hidden = true;
+                        void refreshPaymentNotifications();
+                        void refreshRedPackets();
+                    } else event.target.disabled = false;
+                } catch { event.target.disabled = false; }
+            };
+        } catch {
+        } finally {
+            if (paymentNotificationRequest === userId) paymentNotificationRequest = null;
+        }
     }
 
     function redPacketClaimMessage(claim) {
@@ -1228,11 +1387,12 @@
         return `领取状态：${claim.status}`;
     }
 
-    async function refreshRedPackets({ openIfAvailable = false } = {}) {
+    async function refreshRedPackets({ openIfAvailable = false, revealPanel = false } = {}) {
         const container = document.getElementById('red-packets-list');
         const popup = document.getElementById('red-packets-popup');
         const panel = document.getElementById('music-helper-panel');
-        if (!container || !GM_getValue(TOKEN_KEY, '')) return;
+        if (!container || !GM_getValue(TOKEN_KEY, '') || (openIfAvailable && document.visibilityState === 'hidden')) return;
+        const authToken = GM_getValue(TOKEN_KEY, '');
         const requestId = ++redPacketRequestId;
         let data;
         try {
@@ -1241,14 +1401,20 @@
             if (requestId === redPacketRequestId && !popup.hidden) container.textContent = '红包暂时无法读取，请点击刷新重试。';
             return;
         }
-        if (requestId !== redPacketRequestId || !GM_getValue(TOKEN_KEY, '') || panel.style.display === 'none') return;
+        if (requestId !== redPacketRequestId || authToken !== GM_getValue(TOKEN_KEY, '') || (openIfAvailable && document.visibilityState === 'hidden') || (!revealPanel && panel.style.display === 'none')) return;
         if (!data || isApiErrorPayload(data)) {
             if (!popup.hidden) container.textContent = getPayloadErrorText(data, '红包暂时无法读取，请点击刷新重试。');
             return;
         }
         const allCampaigns = Array.isArray(data.campaigns) ? data.campaigns : [];
-        const available = allCampaigns.filter(isRedPacketAvailable);
+        let available = allCampaigns.filter(isRedPacketAvailable);
+        if (openIfAvailable) available = unseenRedPackets(available);
+        if (openIfAvailable && !available.length) return;
         const campaigns = popup.hidden ? available : allCampaigns.filter((campaign) => isRedPacketAvailable(campaign) || campaign.claim);
+        if (openIfAvailable && available.length && revealPanel) {
+            panel.style.display = 'block';
+            document.getElementById('helper-toggle-btn').style.display = 'none';
+        }
         if (openIfAvailable && available.length && popup.hidden) {
             popup.hidden = false;
             document.getElementById('red-packets-close').focus();
@@ -1261,9 +1427,10 @@
             const claim = campaign.claim;
             const status = !claim ? `还剩 ${Number(campaign.remainingCount || 0)} 份 · 总额 ${escapeHtml(campaign.totalLdc)} LDC`
                 : escapeHtml(redPacketClaimMessage(claim));
-            const expiry = campaign.expiresAt ? ` · 截止 ${new Date(campaign.expiresAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}` : '';
+            const expiry = campaign.expiresAt ? `截止 ${new Date(campaign.expiresAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}（北京时间）` : '';
             const canClaim = isRedPacketAvailable(campaign);
-            return `<article class="helper-red-packet"><strong>🧧 ${escapeHtml(campaign.title)}</strong><p>${escapeHtml(campaign.totalLdc)} LDC · ${Number(campaign.totalCount)} 份${expiry}</p><div class="helper-red-packet-state">${status}</div>${canClaim ? `<button class="helper-btn helper-btn-danger" type="button" data-red-packet-claim="${escapeHtml(campaign.id)}">${claim ? '重新领取' : '拆开红包'}</button>` : ''}</article>`;
+            const assigned = claim && claim.status !== 'failed' && claim.amountLdc != null;
+            return `<article class="helper-red-packet"><span class="helper-red-packet-badge">${campaign.audience === 'helper' ? '有效 Helper 专享 · 临时 / 永久' : '所有登录用户可领'}</span><strong>${escapeHtml(campaign.title)}</strong><div class="helper-red-packet-value">${escapeHtml(assigned ? claim.amountLdc : campaign.totalLdc)}<small> LDC</small></div><div class="helper-red-packet-caption">${assigned ? (claim.status === 'succeeded' ? '你的红包 · 已到账' : '你的红包 · 已锁定，尚未到账') : `红包总额 · ${Number(campaign.totalCount)} 份好运`}</div><div class="helper-red-packet-state">${status}</div>${canClaim ? `<button class="helper-btn helper-btn-danger" type="button" data-red-packet-claim="${escapeHtml(campaign.id)}">${claim ? '重新领取' : '拆开好运红包'}</button>` : ''}<p>${escapeHtml(expiry)}</p></article>`;
         }).join('');
         container.querySelectorAll('[data-red-packet-claim]').forEach((button) => {
             button.addEventListener('click', () => claimRedPacketFromPanel(button));
@@ -1762,6 +1929,7 @@
                     <button id="red-packets-refresh" class="helper-btn helper-btn-ghost" type="button">刷新领取状态</button>
                 </section>
             </div>
+            <aside id="helper-payment-notifications" role="status" aria-live="polite" hidden></aside>
         `;
         document.body.appendChild(container);
         GM_addStyle(`
@@ -1892,13 +2060,23 @@
             .helper-red-packets-list { display: grid; gap: 9px; }
             .helper-red-packet-overlay { position: fixed; inset: 0; display: grid; place-items: center; padding: 20px; background: rgba(30, 20, 20, 0.38); z-index: 2; }
             .helper-red-packet-overlay[hidden] { display: none; }
-            .helper-red-packet-dialog { width: min(360px, 100%); max-height: 85vh; overflow-y: auto; padding: 20px; border-radius: 18px; background: #fffaf5; box-shadow: 0 20px 60px rgba(60, 20, 20, 0.25); }
+            .helper-red-packet-dialog { box-sizing:border-box; width: min(400px, 100%); max-height: 85vh; overflow-y: auto; padding: 22px; border-radius: 22px; background: #fffaf5; box-shadow: 0 20px 60px rgba(60, 20, 20, 0.25); }
             .helper-red-packet-dialog .helper-icon-btn { color: #8e3333; border-color: #ead1cc; background: #fff; }
             .helper-red-packet-dialog > .helper-btn { margin-top: 12px; }
-            .helper-red-packet { padding: 12px; border: 1px solid #f1d9b0; border-radius: 12px; background: linear-gradient(145deg, #fffaf0, #fff); }
-            .helper-red-packet strong { display: block; color: #7d4a17; font-size: 13px; }
-            .helper-red-packet p { margin: 5px 0 9px; color: var(--mh-muted); font-size: 10px; line-height: 1.5; }
-            .helper-red-packet-state { margin: 0 0 8px; color: #77614b; font-size: 11px; line-height: 1.5; }
+            .helper-red-packet { padding: 24px 20px 16px; border: 1px solid #a83e32; border-radius: 18px; text-align:center; background: radial-gradient(ellipse at top,#d36149,#a1342d 75%); color:#ffe4b0; }
+            .helper-red-packet strong { display: block; margin:18px 0 10px; color:#fff4e1; font-size: 18px; line-height:1.5; overflow-wrap:anywhere; }
+            .helper-red-packet p { margin: 14px 0 0; color: #ffe0c7; font-size: 10px; line-height: 1.6; }
+            .helper-red-packet-badge { display:inline-block; border:1px solid #ebaa7f; border-radius:20px; padding:4px 10px; font-size:10px; }
+            .helper-red-packet-value { font-size:42px; font-weight:800; line-height:1.3; letter-spacing:-1px; overflow-wrap:anywhere; }
+            .helper-red-packet-value small { font-size:13px; letter-spacing:0; }
+            .helper-red-packet-caption { font-size:11px; margin:4px 0 16px; }
+            .helper-red-packet-state { margin: 0 0 14px; padding:10px; border-radius:9px; background:#80292166; color: #fff2db; font-size: 12px; line-height: 1.7; overflow-wrap:anywhere; }
+            .helper-red-packet .helper-btn-danger { background:linear-gradient(110deg,#ffe9b8,#ffd68a); border:0; color:#792b20; font-weight:700; padding:12px; box-shadow:0 4px 16px #68281c40; }
+            #helper-payment-notifications { box-sizing:border-box; position:fixed; bottom:24px; left:24px; width:min(320px,calc(100vw - 48px)); max-height:60vh; overflow:auto; padding:20px; background:#fffdf9; color:#273e37; border:1px solid #cedbd1; border-radius:16px; box-shadow:0 12px 40px #173e3026; z-index:3; }
+            #helper-payment-notifications[hidden] { display:none; }
+            .helper-payment-receipt { display:grid; gap:7px; margin:14px 0; padding-bottom:14px; border-bottom:1px solid #e5ebe5; font-size:12px; }
+            .helper-payment-receipt b { font-size:26px; color:#207452; }
+            .helper-payment-receipt small { color:#64776b; font-size:10px; }
             .helper-section-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
             .helper-section-heading strong { font-size: 14px; }
             .helper-section-heading span { color: var(--mh-muted); font-size: 10px; }
@@ -2359,6 +2537,10 @@
     }
 
     function clearStoredToken(errorCode = '') {
+        stopRedPacketNotifications();
+        redPacketNotificationUserId = '';
+        const receipts = document.getElementById('helper-payment-notifications');
+        if (receipts) receipts.hidden = true;
         closeRedPacketPopup();
         redPacketCheckedUserId = '';
         releaseTabLock();
@@ -2566,6 +2748,7 @@
                 redPacketCheckedUserId = String(d.user.userId);
                 void refreshRedPackets({ openIfAvailable: true });
             }
+            startRedPacketNotifications(d.user.userId);
             if (!announcementCheckedAfterLogin) {
                 announcementCheckedAfterLogin = true;
                 void refreshAnnouncement();
@@ -3635,8 +3818,25 @@
         });
         window.addEventListener('beforeunload', () => releaseTabLock());
         window.addEventListener('pagehide', (event) => {
+            stopRedPacketNotifications();
             releaseTabLock();
             if (!event.persisted) sendPendingJobCancellationBeacon();
+        });
+        window.addEventListener('pageshow', resumeRedPacketNotifications);
+        window.addEventListener('online', resumeRedPacketNotifications);
+        window.addEventListener('offline', stopRedPacketNotifications);
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') resumeRedPacketNotifications();
+        });
+        GM_addValueChangeListener(TOKEN_KEY, (_name, _previous, value, remote) => {
+            if (!remote) return;
+            stopRedPacketNotifications();
+            closeRedPacketPopup();
+            redPacketNotificationUserId = '';
+            redPacketCheckedUserId = '';
+            const receipts = document.getElementById('helper-payment-notifications');
+            if (receipts) receipts.hidden = true;
+            if (value) void refreshMe();
         });
         const params = new URLSearchParams(window.location.search);
         const ticket = params.get('music_helper_ticket');

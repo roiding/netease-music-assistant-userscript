@@ -98,6 +98,25 @@ with payment confirmation pending. Only a server `succeeded` claim says 已到�
 Refreshing the popup uses the latest server amount, including administrator
 adjustments. Already-claimed packets still do not trigger another automatic popup.
 
+## Realtime Red Packets and Receipts (4.11.0)
+
+- New packets arrive through a scoped authenticated WebSocket, with exponential
+  reconnect backoff, heartbeat and catch-up on visibility/reconnection.
+- Scheduled packets are invisible until their start; the backend enforces start,
+  end, wallet binding and optional active Helper eligibility (temporary/permanent).
+- Red/gold popup cards display audience, deadline, remaining shares and the
+  assigned amount. There is still no separate red-packet tab or automatic claim.
+- Confirmed redemption and red-packet payments create private receipt cards.
+  Click “我知道了” to acknowledge; offline unread receipts appear next time.
+  Other accounts cannot fetch or acknowledge them. Switching accounts discards
+  stale responses. A notification itself never causes a payment or claim.
+- Keep a logged-in music page open for realtime delivery. Closing the browser
+  stops WebSockets; this is not background/system Web Push. Platform scheduling
+  can delay broadcast; the release time is enforced server-side regardless.
+
+Public script updates remain on Greasy Fork. The standalone payment assistant
+stays on 1.0.8 and is not modified by this release.
+
 ## Administrator Userscript: `Linux.do自动付款助手.user.js`
 
 A standalone userscript designed specifically for the administrator, kept
