@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐互助播放脚本
 // @namespace    http://tampermonkey.net/
-// @version      4.11.2
+// @version      4.11.3
 // @description  网易云互助播放，支持 LDC 红包、钱包与互助功能。
 // @author       Netease Music Helper
 // @license      Copyright Netease Music Helper
@@ -28,7 +28,7 @@
     if (window.self !== window.top) return;
 
     const SERVICE_ORIGINS = ['https://roiding.dpdns.org', 'https://netease.ran-ding.gq'];
-    const CURRENT_VERSION = '4.11.2';
+    const CURRENT_VERSION = '4.11.3';
     const UPDATE_FALLBACK_URL = 'https://greasyfork.org/scripts';
     const MIN_HELP_TRACK_DURATION_MS = 30 * 1000;
     const LINUXDO_PROBE_SOURCE = 'music-helper-linuxdo-probe';
@@ -1217,10 +1217,19 @@
     }
 
     function isRedPacketAvailable(campaign) {
-        return campaign.canClaim !== false && campaign.status === 'active' && Number(campaign.remainingCount) > 0
-            && (!campaign.startsAt || Date.parse(campaign.startsAt) <= Date.now())
-            && (!campaign.expiresAt || Date.parse(campaign.expiresAt) > Date.now())
+        return isRedPacketVisible(campaign) && redPacketAvailability(campaign) === 'active'
             && (!campaign.claim || campaign.claim.status === 'failed');
+    }
+
+    function isRedPacketVisible(campaign) {
+        return !campaign.startsAt || Date.parse(campaign.startsAt) <= Date.now();
+    }
+
+    function redPacketAvailability(campaign) {
+        if (campaign.availability === 'completed' || campaign.status === 'completed') return 'completed';
+        if (campaign.status === 'closed') return 'closed';
+        if (campaign.availability === 'expired' || (campaign.expiresAt && Date.parse(campaign.expiresAt) <= Date.now())) return 'expired';
+        return campaign.availability || campaign.status;
     }
 
     function redPacketAudienceLabel(campaign) {
@@ -1250,7 +1259,7 @@
         });
     }
 
-    function unseenRedPackets(campaigns) {
+    function unseenRedPackets(campaigns, remember = false) {
         const userId = redPacketNotificationUserId || redPacketCheckedUserId;
         if (!userId) return campaigns;
         const key = `musicHelperRedPacketSeen:v1:${userId}`;
@@ -1258,14 +1267,22 @@
         try { local = JSON.parse(localStorage.getItem(key) || '[]'); } catch {}
         const stored = GM_getValue(key, []);
         const seen = new Set([...(Array.isArray(local) ? local : []), ...(Array.isArray(stored) ? stored : [])]);
-        const unseen = campaigns.filter((campaign) => !seen.has(campaign.id));
-        if (unseen.length) {
-            for (const campaign of unseen) seen.add(campaign.id);
-            const ids = [...seen].slice(-200);
+        const unseen = campaigns.filter((campaign) => !campaign.seen && !seen.has(campaign.id));
+        if (remember) {
+            for (const campaign of campaigns) seen.add(campaign.id);
+            const ids = [...seen];
             try { localStorage.setItem(key, JSON.stringify(ids)); } catch {}
             GM_setValue(key, ids);
         }
         return unseen;
+    }
+
+    async function acknowledgeRedPackets(campaigns, userId, token) {
+        if (!campaigns.length || userId !== (redPacketNotificationUserId || redPacketCheckedUserId) || token !== GM_getValue(TOKEN_KEY, '')) return false;
+        try {
+            const result = await callAPI('POST', '/red-packets/seen', { ids: campaigns.map((campaign) => campaign.id) });
+            return result?.ok === true;
+        } catch { return false; }
     }
 
     function stopRedPacketNotifications() {
@@ -1415,6 +1432,7 @@
         const panel = document.getElementById('music-helper-panel');
         if (!container || !GM_getValue(TOKEN_KEY, '') || (openIfAvailable && document.visibilityState === 'hidden')) return;
         const authToken = GM_getValue(TOKEN_KEY, '');
+        const userId = redPacketNotificationUserId || redPacketCheckedUserId;
         const requestId = ++redPacketRequestId;
         let data;
         try {
@@ -1423,16 +1441,22 @@
             if (requestId === redPacketRequestId && !popup.hidden) container.textContent = '红包暂时无法读取，请点击刷新重试。';
             return;
         }
-        if (requestId !== redPacketRequestId || authToken !== GM_getValue(TOKEN_KEY, '') || (openIfAvailable && document.visibilityState === 'hidden') || (!revealPanel && panel.style.display === 'none')) return;
+        if (requestId !== redPacketRequestId || userId !== (redPacketNotificationUserId || redPacketCheckedUserId) || authToken !== GM_getValue(TOKEN_KEY, '') || (openIfAvailable && document.visibilityState === 'hidden') || (!revealPanel && panel.style.display === 'none')) return;
         if (!data || isApiErrorPayload(data)) {
             if (!popup.hidden) container.textContent = getPayloadErrorText(data, '红包暂时无法读取，请点击刷新重试。');
             return;
         }
-        const allCampaigns = Array.isArray(data.campaigns) ? data.campaigns : [];
-        let available = allCampaigns.filter(isRedPacketAvailable);
-        if (openIfAvailable) available = unseenRedPackets(available);
-        if (openIfAvailable && !available.length) return;
-        const campaigns = popup.hidden ? available : allCampaigns.filter((campaign) => isRedPacketAvailable(campaign) || campaign.claim);
+        const allCampaigns = (Array.isArray(data.campaigns) ? data.campaigns : []).filter(isRedPacketVisible);
+        const available = unseenRedPackets(allCampaigns);
+        const locallySeen = allCampaigns.filter((campaign) => !campaign.seen && !available.includes(campaign));
+        if (openIfAvailable && !available.length && popup.hidden) {
+            const acknowledged = await acknowledgeRedPackets(locallySeen, userId, authToken);
+            if (acknowledged && allCampaigns.length === 50 && requestId === redPacketRequestId) {
+                void refreshRedPackets({ openIfAvailable, revealPanel });
+            }
+            return;
+        }
+        const campaigns = popup.hidden ? available : allCampaigns;
         if (openIfAvailable && available.length && revealPanel) {
             panel.style.display = 'block';
             document.getElementById('helper-toggle-btn').style.display = 'none';
@@ -1447,16 +1471,22 @@
         }
         container.innerHTML = campaigns.map((campaign) => {
             const claim = campaign.claim;
-            const status = !claim ? `还剩 ${Number(campaign.remainingCount || 0)} 份 · 总额 ${escapeHtml(campaign.totalLdc)} LDC`
-                : escapeHtml(redPacketClaimMessage(claim));
+            const availability = redPacketAvailability(campaign);
+            const stateLabel = ({ completed: '已领完', closed: '已关闭', expired: '已结束' })[availability];
+            const status = claim && claim.status !== 'failed' ? redPacketClaimMessage(claim)
+                : stateLabel || (campaign.canClaim === false ? '此红包有领取条件，点击领取时将核验用户身份与钱包。' : '好运待拆，领取后即可查看你的红包金额。');
             const expiry = campaign.expiresAt ? `截止 ${new Date(campaign.expiresAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}（北京时间）` : '';
             const canClaim = isRedPacketAvailable(campaign);
             const assigned = claim && claim.status !== 'failed' && claim.amountLdc != null;
-            return `<article class="helper-red-packet"><span class="helper-red-packet-badge">${escapeHtml(redPacketAudienceLabel(campaign))}</span><strong>${escapeHtml(campaign.title)}</strong><div class="helper-red-packet-value">${escapeHtml(assigned ? claim.amountLdc : campaign.totalLdc)}<small> LDC</small></div><div class="helper-red-packet-caption">${assigned ? (claim.status === 'succeeded' ? '你的红包 · 已到账' : '你的红包 · 已锁定，尚未到账') : `红包总额 · ${Number(campaign.totalCount)} 份好运`}</div><div class="helper-red-packet-state">${status}</div>${canClaim ? `<button class="helper-btn helper-btn-danger" type="button" data-red-packet-claim="${escapeHtml(campaign.id)}">${claim ? '重新领取' : '拆开好运红包'}</button>` : ''}<p>${escapeHtml(expiry)}</p></article>`;
+            return `<article class="helper-red-packet"><span class="helper-red-packet-badge">领取范围 · ${escapeHtml(redPacketAudienceLabel(campaign))}</span><strong>${escapeHtml(campaign.title)}</strong><div class="helper-red-packet-value">${assigned ? `${escapeHtml(claim.amountLdc)}<small> LDC</small>` : '🧧'}</div><div class="helper-red-packet-caption">${assigned ? (claim.status === 'succeeded' ? '你的红包 · 已到账' : '你的红包 · 已锁定，尚未到账') : escapeHtml(stateLabel || '一份心意，等你开启')}</div><div class="helper-red-packet-state">${escapeHtml(status)}</div>${canClaim ? `<button class="helper-btn helper-btn-danger" type="button" data-red-packet-claim="${escapeHtml(campaign.id)}">${claim ? '重新领取' : '拆开好运红包'}</button>` : ''}<p>${escapeHtml(expiry)}</p></article>`;
         }).join('');
         container.querySelectorAll('[data-red-packet-claim]').forEach((button) => {
             button.addEventListener('click', () => claimRedPacketFromPanel(button));
         });
+        if (!popup.hidden && document.visibilityState !== 'hidden') {
+            unseenRedPackets(campaigns, true);
+            await acknowledgeRedPackets(campaigns.filter((campaign) => !campaign.seen), userId, authToken);
+        }
     }
 
     async function claimRedPacketFromPanel(button) {

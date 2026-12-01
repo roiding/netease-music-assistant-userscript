@@ -110,15 +110,23 @@ Version 4.11.2 distinguishes registered users without/with a wallet, temporary
 Helpers and permanent Helpers. All claims require a bound wallet; only effective
 Helpers can bind one. An expired Helper retains the binding and is eligible for
 packets that include registered-with-wallet users. Admins can select any of the
-three eligible groups together; users without wallets are not offered claimable
-popups. The wallet card explains this gate and keeps expired users' bindings
+three eligible groups together. The wallet card explains this gate and keeps expired users' bindings
 visible. Packet badges display the actual selected groups.
+
+Version 4.11.3 makes every published packet visible to all logged-in groups,
+including users who cannot claim it. Clicking claims still checks the wallet
+and audience on the server. No total/remaining budget or packet counts are sent
+to consumer clients or shown in cards; only the user's own assigned amount is
+displayed. Previously unshown sold-out/ended packets also open once with their
+status. Rendering a visible card records it locally and acknowledges it per
+account on the server; future scheduled packets remain hidden. Previously shown
+packets remain suppressed, including local records from earlier releases.
 
 - New packets arrive through a scoped authenticated WebSocket, with exponential
   reconnect backoff, heartbeat and catch-up on visibility/reconnection.
 - Scheduled packets are invisible until their start; the backend enforces start,
   end, wallet binding and optional active Helper eligibility (temporary/permanent).
-- Red/gold popup cards display audience, deadline, remaining shares and the
+- Red/gold popup cards display audience, deadline, availability and the
   assigned amount. There is still no separate red-packet tab or automatic claim.
 - Confirmed redemption and red-packet payments create private receipt cards.
   Click “我知道了” to acknowledge; offline unread receipts appear next time.
