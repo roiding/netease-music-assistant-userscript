@@ -106,6 +106,14 @@ refreshing an exhausted/ended packet shows an empty-state message instead of
 closing it. Keyboard focus remains trapped in the dialog. Logout/account changes
 still clear private content. Intentionally dismissed packets are not reprompted.
 
+Version 4.11.2 distinguishes registered users without/with a wallet, temporary
+Helpers and permanent Helpers. All claims require a bound wallet; only effective
+Helpers can bind one. An expired Helper retains the binding and is eligible for
+packets that include registered-with-wallet users. Admins can select any of the
+three eligible groups together; users without wallets are not offered claimable
+popups. The wallet card explains this gate and keeps expired users' bindings
+visible. Packet badges display the actual selected groups.
+
 - New packets arrive through a scoped authenticated WebSocket, with exponential
   reconnect backoff, heartbeat and catch-up on visibility/reconnection.
 - Scheduled packets are invisible until their start; the backend enforces start,

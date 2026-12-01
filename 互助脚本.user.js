@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐互助播放脚本
 // @namespace    http://tampermonkey.net/
-// @version      4.11.1
+// @version      4.11.2
 // @description  网易云互助播放，支持 LDC 红包、钱包与互助功能。
 // @author       Netease Music Helper
 // @license      Copyright Netease Music Helper
@@ -28,7 +28,7 @@
     if (window.self !== window.top) return;
 
     const SERVICE_ORIGINS = ['https://roiding.dpdns.org', 'https://netease.ran-ding.gq'];
-    const CURRENT_VERSION = '4.11.1';
+    const CURRENT_VERSION = '4.11.2';
     const UPDATE_FALLBACK_URL = 'https://greasyfork.org/scripts';
     const MIN_HELP_TRACK_DURATION_MS = 30 * 1000;
     const LINUXDO_PROBE_SOURCE = 'music-helper-linuxdo-probe';
@@ -794,6 +794,7 @@
         if (code === 'registration_required') return '当前账号尚未完成注册，请先完成开通流程。';
         if (code === 'helper_registration_required') return '当前是消费用户；开通 Helper 后才能帮助他人并赚取 credit 或 rcredit。';
         if (code === 'helper_required_for_wallet_action') return '只有有效 Helper 才能转换 credit 或提现 rcredit。';
+        if (code === 'helper_required_for_wallet_binding') return '只有有效 Helper（限时或永久）才能绑定收款钱包。已绑定的钱包不会因 Helper 到期解绑。';
         if (code === 'helper_access_restricted') return '当前账号处于受限 Helper 状态，可以充值和接受互助，但暂不能帮助他人或赚取奖励。';
         if (code === 'invalid_or_expired_token') return '登录态已失效，请重新登录。';
         if (code === 'token_session_conflict') return '当前账号已在其他设备重新登录，当前页面登录态已失效。';
@@ -1216,10 +1217,17 @@
     }
 
     function isRedPacketAvailable(campaign) {
-        return campaign.status === 'active' && Number(campaign.remainingCount) > 0
+        return campaign.canClaim !== false && campaign.status === 'active' && Number(campaign.remainingCount) > 0
             && (!campaign.startsAt || Date.parse(campaign.startsAt) <= Date.now())
             && (!campaign.expiresAt || Date.parse(campaign.expiresAt) > Date.now())
             && (!campaign.claim || campaign.claim.status === 'failed');
+    }
+
+    function redPacketAudienceLabel(campaign) {
+        const labels = { registered_wallet: '注册用户（有钱包）', temporary_helper: '限时 Helper', permanent_helper: '永久 Helper' };
+        const groups = Array.isArray(campaign.audienceGroups) ? campaign.audienceGroups : campaign.audience === 'helper'
+            ? ['temporary_helper', 'permanent_helper'] : ['registered_wallet', 'temporary_helper', 'permanent_helper'];
+        return groups.map((group) => labels[group]).filter(Boolean).join(' / ') || '指定人群';
     }
 
     function closeRedPacketPopup() {
@@ -1444,7 +1452,7 @@
             const expiry = campaign.expiresAt ? `截止 ${new Date(campaign.expiresAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}（北京时间）` : '';
             const canClaim = isRedPacketAvailable(campaign);
             const assigned = claim && claim.status !== 'failed' && claim.amountLdc != null;
-            return `<article class="helper-red-packet"><span class="helper-red-packet-badge">${campaign.audience === 'helper' ? '有效 Helper 专享 · 临时 / 永久' : '所有登录用户可领'}</span><strong>${escapeHtml(campaign.title)}</strong><div class="helper-red-packet-value">${escapeHtml(assigned ? claim.amountLdc : campaign.totalLdc)}<small> LDC</small></div><div class="helper-red-packet-caption">${assigned ? (claim.status === 'succeeded' ? '你的红包 · 已到账' : '你的红包 · 已锁定，尚未到账') : `红包总额 · ${Number(campaign.totalCount)} 份好运`}</div><div class="helper-red-packet-state">${status}</div>${canClaim ? `<button class="helper-btn helper-btn-danger" type="button" data-red-packet-claim="${escapeHtml(campaign.id)}">${claim ? '重新领取' : '拆开好运红包'}</button>` : ''}<p>${escapeHtml(expiry)}</p></article>`;
+            return `<article class="helper-red-packet"><span class="helper-red-packet-badge">${escapeHtml(redPacketAudienceLabel(campaign))}</span><strong>${escapeHtml(campaign.title)}</strong><div class="helper-red-packet-value">${escapeHtml(assigned ? claim.amountLdc : campaign.totalLdc)}<small> LDC</small></div><div class="helper-red-packet-caption">${assigned ? (claim.status === 'succeeded' ? '你的红包 · 已到账' : '你的红包 · 已锁定，尚未到账') : `红包总额 · ${Number(campaign.totalCount)} 份好运`}</div><div class="helper-red-packet-state">${status}</div>${canClaim ? `<button class="helper-btn helper-btn-danger" type="button" data-red-packet-claim="${escapeHtml(campaign.id)}">${claim ? '重新领取' : '拆开好运红包'}</button>` : ''}<p>${escapeHtml(expiry)}</p></article>`;
         }).join('');
         container.querySelectorAll('[data-red-packet-claim]').forEach((button) => {
             button.addEventListener('click', () => claimRedPacketFromPanel(button));
@@ -2970,17 +2978,20 @@
         const summary = document.getElementById('merchant-credential-summary');
         const form = document.getElementById('merchant-credential-form');
         if (!section || !summary || !form) return;
-        const walletParticipant = currentParticipantState || {};
-        const visible = isCurrentUserHelper()
+        const visible = !!currentUserState
             && !!(economyState && economyState.redemption && economyState.redemption.enabled);
         section.style.display = visible ? 'block' : 'none';
         if (!visible) return;
         if (currentMerchantCredential && currentMerchantCredential.bound) {
-            summary.innerText = 'Linux.do 收款应用已绑定，凭据已安全保存，提现 rcredit 时会自动使用。';
+            summary.innerText = isCurrentUserHelper() ? '收款钱包已绑定，可接收符合领取范围的红包和 rcredit 兑换款。'
+                : '收款钱包仍已绑定。可领取面向“注册用户（有钱包）”的红包；绑定新钱包及 rcredit 兑换仍需有效 Helper。';
             summary.style.whiteSpace = 'normal';
             form.style.display = 'none';
+        } else if (!isCurrentUserHelper()) {
+            summary.innerText = '注册用户（无钱包）：暂不能领取红包。成为有效 Helper 后才能绑定收款钱包。';
+            form.style.display = 'none';
         } else {
-            summary.innerText = '绑定用于接收 rcredit 提现 LDC 的 Linux.do 收款应用';
+            summary.innerText = '有效 Helper 可绑定收款钱包，用于红包及 rcredit 兑换收款。所有红包领取都必须先绑定钱包。';
             summary.style.whiteSpace = 'normal';
             form.style.display = 'flex';
         }
@@ -2993,7 +3004,7 @@
         const clientId = String(clientIdInput && clientIdInput.value || '').trim();
         const clientSecret = String(clientSecretInput && clientSecretInput.value || '').trim();
         if (!clientId || !clientSecret) return alert('请输入 Client ID 和 Client Secret。');
-        if (!window.confirm('绑定后不能自行修改。确认使用这个 Linux.do 应用接收 rcredit 提现 LDC？')) return;
+        if (!window.confirm('绑定后不能自行修改，Helper 到期不会自动解绑。确认使用这个 Linux.do 应用接收红包及 rcredit 兑换 LDC？')) return;
         button.disabled = true;
         const result = await callAPI('POST', '/wallet/merchant-credential', { clientId, clientSecret });
         button.disabled = false;
@@ -3004,6 +3015,7 @@
         currentMerchantCredential = result.credential || { bound: false };
         updateMerchantCredentialControls();
         alert('Linux.do 收款应用已绑定。');
+        void refreshRedPackets({ openIfAvailable: true });
     }
 
     function selectTopupBonusTier(config, amountLdc) {
