@@ -134,6 +134,22 @@ deleting claims, payouts or admin records. On very small screens a single long
 card can still scroll for accessibility; the number of packets no longer grows
 the dialog height.
 
+From 4.11.5, a shown packet is not necessarily a claimed packet. Opening the
+panel again or reloading the page can show still-claimable packets the current
+user has not claimed. Closing dismisses background reminders for already-shown
+packets on that page; new packets still pop up. Claimed, sold-out, ended or
+ineligible packets are not repeated solely because the user has not claimed them.
+The display cursor is a watermark for notification deduplication, not a receipt
+for each packet or a claim gate. Open **红包** in the panel header to browse recent
+packets in the same dialog without relying on push or either display cursor.
+The dialog starts on a claimable packet when one is available.
+
+Version 4.11.6 adds timed registration packets. The popup acknowledges signup
+without showing an amount. At the deadline the backend allocates the amounts
+and prepares pending payout records in signup order. The assigned amount is
+shown on refresh after allocation, and payment still requires the administrator
+to act in the existing payment assistant.
+
 - New packets arrive through a scoped authenticated WebSocket, with exponential
   reconnect backoff, heartbeat and catch-up on visibility/reconnection.
 - Scheduled packets are invisible until their start; the backend enforces start,
