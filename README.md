@@ -256,6 +256,13 @@ The in-panel "更新脚本" button receives its URL from the Worker
 
 ## Release Notes
 
+Version 4.11.7 labels roiding's red-packet allocations as **仅参与，不发放**,
+including timed signup, confirmation and assigned amounts. These shares consume
+packet budget but never appear as awaiting payment or received funds. Helper
+purchase copy now explains finite-card stacking and permanent override; monthly
+pricing still uses remaining-month/minimum-price rules. The backend migrations
+listed in its README must precede this userscript release.
+
 Whenever the frontend is released:
 
 1. Edit `互助脚本.user.js`.

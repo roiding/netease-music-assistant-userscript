@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐互助播放脚本
 // @namespace    http://tampermonkey.net/
-// @version      4.11.6
+// @version      4.11.7
 // @description  网易云互助播放，支持 LDC 红包、钱包与互助功能。
 // @author       Netease Music Helper
 // @license      Copyright Netease Music Helper
@@ -28,7 +28,7 @@
     if (window.self !== window.top) return;
 
     const SERVICE_ORIGINS = ['https://roiding.dpdns.org', 'https://netease.ran-ding.gq'];
-    const CURRENT_VERSION = '4.11.6';
+    const CURRENT_VERSION = '4.11.7';
     const UPDATE_FALLBACK_URL = 'https://greasyfork.org/scripts';
     const MIN_HELP_TRACK_DURATION_MS = 30 * 1000;
     const LINUXDO_PROBE_SOURCE = 'music-helper-linuxdo-probe';
@@ -1353,13 +1353,16 @@
             drawing: '报名已截止，正在分配', allocated: '分配已完成', empty: '无人报名' })[availability];
         const status = timed && claim?.status === 'failed' ? '本次发放未成功，该份额已退回。'
             : claim && claim.status !== 'failed' ? redPacketClaimMessage(claim)
-            : campaign.registration && ['active', 'registration_full'].includes(availability) ? '已报名，截止后按报名顺序分配金额。'
+            : campaign.registration && ['active', 'registration_full'].includes(availability) ? (campaign.participationOnly ? '已报名，截止后分配并扣减红包额度；仅参与，不发放。' : '已报名，截止后按报名顺序分配金额。')
             : stateLabel || (campaign.canClaim === false ? '此红包有领取条件，点击时将核验身份与钱包。'
+                : campaign.participationOnly ? '仅参与，不发放；分配金额后仍扣减红包额度和份数。'
                 : timed ? '报名时不分金额，截止后统一分配，等待管理员付款。' : '好运待拆，领取后即可查看你的红包金额。');
         const expiry = campaign.expiresAt ? `截止 ${new Date(campaign.expiresAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}（北京时间）` : '';
         const canClaim = isRedPacketAvailable(campaign);
         const assigned = claim && claim.status !== 'failed' && claim.amountLdc != null;
-        container.innerHTML = `<article class="helper-red-packet"><span class="helper-red-packet-badge">${timed ? '限时报名 · ' : '领取范围 · '}${escapeHtml(redPacketAudienceLabel(campaign))}</span><strong>${escapeHtml(campaign.title)}</strong><div class="helper-red-packet-value">${assigned ? `${escapeHtml(claim.amountLdc)}<small> LDC</small>` : '🧧'}</div><div class="helper-red-packet-caption">${assigned ? (claim.status === 'succeeded' ? '你的红包 · 已到账' : '你的红包 · 已锁定，尚未到账') : escapeHtml(stateLabel || (timed ? '报名截止后分配' : '一份心意，等你开启'))}</div><div class="helper-red-packet-state">${escapeHtml(status)}</div>${canClaim ? `<button class="helper-btn helper-btn-danger" type="button" data-red-packet-claim="${escapeHtml(campaign.id)}" data-red-packet-mode="${timed ? 'timed' : 'instant'}">${timed ? '报名领红包' : claim ? '重新领取' : '拆开好运红包'}</button>` : ''}<p>${escapeHtml(expiry)}</p></article>`;
+        const caption = claim?.payoutRequired === false ? '仅参与，不发放 · 已扣减额度'
+            : claim?.status === 'succeeded' ? '你的红包 · 已到账' : '你的红包 · 已锁定，尚未到账';
+        container.innerHTML = `<article class="helper-red-packet"><span class="helper-red-packet-badge">${timed ? '限时报名 · ' : '领取范围 · '}${escapeHtml(redPacketAudienceLabel(campaign))}</span><strong>${escapeHtml(campaign.title)}</strong><div class="helper-red-packet-value">${assigned ? `${escapeHtml(claim.amountLdc)}<small> LDC</small>` : '🧧'}</div><div class="helper-red-packet-caption">${assigned ? caption : escapeHtml(stateLabel || (timed ? '报名截止后分配' : '一份心意，等你开启'))}</div><div class="helper-red-packet-state">${escapeHtml(status)}</div>${canClaim ? `<button class="helper-btn helper-btn-danger" type="button" data-red-packet-claim="${escapeHtml(campaign.id)}" data-red-packet-mode="${timed ? 'timed' : 'instant'}" data-red-packet-participation-only="${campaign.participationOnly === true}">${timed ? '报名领红包' : claim ? '重新领取' : '拆开好运红包'}</button>` : ''}<p>${escapeHtml(expiry)}</p></article>`;
         container.scrollTop = 0;
         container.querySelectorAll('[data-red-packet-claim]').forEach((button) => {
             button.addEventListener('click', () => claimRedPacketFromPanel(button));
@@ -1506,6 +1509,7 @@
 
     function redPacketClaimMessage(claim) {
         const amount = claim.amountLdc == null ? '金额待确认' : `${claim.amountLdc} LDC`;
+        if (claim.payoutRequired === false || claim.status === 'participated') return `已参与 ${amount}，已扣减红包额度；仅参与，不发放，无需等待付款。`;
         if (claim.status === 'succeeded') {
             return `已到账 ${amount}${claim.providerTradeNo ? ` · 流水 ${claim.providerTradeNo}` : ''}`;
         }
@@ -1599,7 +1603,8 @@
         const campaignId = button && button.dataset.redPacketClaim;
         if (!campaignId || button.disabled) return;
         const timed = button.dataset.redPacketMode === 'timed';
-        if (!window.confirm(timed ? '确认报名？截止后才分配金额，由管理员付款到已绑定的收款钱包。' : '现在领取会锁定一份红包，并由管理员通过易支付订单付款到当前绑定的收款应用。每个账号每个红包只能领取一次，确定继续吗？')) return;
+        const participationOnly = button.dataset.redPacketParticipationOnly === 'true';
+        if (!window.confirm(participationOnly ? (timed ? '确认报名？截止后分配并扣减红包额度，你的份额仅参与、不发放。' : '确认参与？正常分配并扣减红包额度和份数，但不会向你发款。') : timed ? '确认报名？截止后才分配金额，由管理员付款到已绑定的收款钱包。' : '现在领取会锁定一份红包，并由管理员通过易支付订单付款到当前绑定的收款应用。每个账号每个红包只能领取一次，确定继续吗？')) return;
         button.disabled = true;
         button.textContent = timed ? '正在报名…' : '正在领取…';
         try {
@@ -1607,7 +1612,7 @@
             if (!result || isApiErrorPayload(result)) {
                 alert(getPayloadErrorText(result, '红包领取失败，请刷新后重试。'));
             } else if (result.registration) {
-                alert('报名成功。金额在报名截止后统一分配。');
+                alert(result.participationOnly ? '报名成功。截止后分配并扣减额度；仅参与，不发放。' : '报名成功。金额在报名截止后统一分配。');
             } else if (result.claim) {
                 alert(redPacketClaimMessage(result.claim));
             }
@@ -2483,14 +2488,14 @@
         document.getElementById('helper-permanent-pricing-note').innerText = result.pricing
             ? `今日基准价 ${result.pricing.baseMedianLdc} LDC。${result.pricing.profileNote}` : '永久资格需要同步 Linux.do 活跃度后计算售价。';
         document.getElementById('helper-permanent-sync').disabled = helperPricingBusy || openOrder || !result.pricingProbe;
-        helperShopMessage(gate.blocked ? (gate.reason || '当前暂停 LDC 购买') : '下单后自动开通；月卡按剩余天数计价，活动卡仅在库存开放时显示。');
+        helperShopMessage(gate.blocked ? (gate.reason || '当前暂停 LDC 购买') : '日卡、周卡、月卡叠加有效期，过期从付款时起算；永久覆盖且不降级。月卡仍按剩余天数计价。');
         document.getElementById('helper-shop-plans').innerHTML = result.plans.filter((plan) => {
             return plan.enabled && (plan.inventoryMode !== 'limited' || Number(plan.stock || 0) > 0);
         }).map((plan) => {
             const disabled = gate.blocked || permanent || result.user.isHelperRestricted || openOrder || plan.requiresProfileSync;
             const stockText = plan.inventoryMode === 'limited' ? `活动剩余 ${plan.stock} 个` : '不限量';
             const monthlyText = plan.monthlyQuote
-                ? `剩余 ${plan.monthlyQuote.remainingDays}/${plan.monthlyQuote.totalDays} 天${plan.monthlyQuote.extendsIntoNextMonth ? `，保底顺延至 ${helperExpiryText({ helperExpiresAt: plan.monthlyQuote.expiresAt })}` : ''}`
+                ? `按本月剩余 ${plan.monthlyQuote.remainingDays}/${plan.monthlyQuote.totalDays} 天计价${plan.monthlyQuote.extendsIntoNextMonth ? '，保底价折算额外时长' : ''}；对应时长叠加至现有有效期`
                 : plan.durationText;
             if (plan.id === 'permanent') {
                 return `<div class="helper-account-card"><div class="helper-account-head"><strong>${escapeHtml(plan.label)}</strong><span>${plan.requiresProfileSync ? '同步后显示售价' : `${escapeHtml(plan.priceLdc)} LDC`}</span></div>
