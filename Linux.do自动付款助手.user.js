@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Linux.do 自动付款助手 (网易云音乐互助管理)
 // @namespace    https://roiding.dpdns.org/
-// @version      1.0.8
+// @version      1.0.9
 // @description  网易云互助管理员独立脚本：后台同步管理凭据，Credit 页面同源核验登录态、管理本地支付安全码并核验待付订单后付款。
 // @author       Netease Music Helper
 // @updateURL    https://raw.githubusercontent.com/roiding/netease-music-assistant-userscript/main/Linux.do%E8%87%AA%E5%8A%A8%E4%BB%98%E6%AC%BE%E5%8A%A9%E6%89%8B.meta.js
@@ -449,13 +449,13 @@
         modal.id = 'ldc-pay-assistant-modal';
         modal.innerHTML = `
             <div class="ldc-asst-header">
-                <h3>💳 兑换与红包自动发款助手 v1.0.8</h3>
+                <h3>💳 兑换与红包自动发款助手 v1.0.9</h3>
                 <button class="ldc-asst-close" id="ldc-asst-close-btn">&times;</button>
             </div>
             <div class="ldc-asst-body">
                 <div class="ldc-asst-card">
                     <div class="ldc-asst-card-title">
-                        <span>版本更新 · v1.0.8</span>
+                        <span>版本更新 · v1.0.9</span>
                         <a href="${ASSISTANT_DOWNLOAD_URL}" target="_blank" rel="noopener noreferrer" style="color:#0f766e;text-decoration:none;font-weight:600;">安装 / 检查新版</a>
                     </div>
                     <div style="color:#64748b;">已配置篡改猴自动更新，请保持脚本更新检查开启。更新后刷新 Credit 页面；不要在付款进行中更新。</div>
@@ -785,31 +785,39 @@
         isProcessing = true;
         assistantElements.payAllBtn.disabled = true;
         assistantElements.payAllBtn.textContent = '正在自动处理中…';
-        log(`=== 开始批量付款流程，共 ${selectedTasks.length} 笔（助手 v1.0.8）===`);
+        log(`=== 开始批量付款流程，共 ${selectedTasks.length} 笔（助手 v1.0.9）===`);
 
         let successCount = 0;
-        let failCount = 0;
+        const failedTasks = [];
 
         for (let index = 0; index < selectedTasks.length; index++) {
             const task = selectedTasks[index];
-            log(`[${index + 1}/${selectedTasks.length}] 处理${task.kind === 'red_packet' ? '红包' : '兑换'}单 ${task.targetId || task.redemptionId || task.claimId} (${task.amountLdc} LDC)...`);
+            const taskLabel = `${task.kind === 'red_packet' ? '红包' : '兑换'}单 ${task.targetId || task.redemptionId || task.claimId}`;
+            log(`[${index + 1}/${selectedTasks.length}] 处理${taskLabel} (${task.amountLdc} LDC)...`);
 
             try {
                 await executeSinglePayment(task, payKey);
                 successCount++;
                 log(`[${index + 1}/${selectedTasks.length}] ✅ 后端已确认到账`);
             } catch (err) {
-                failCount++;
-                log(`已暂停：${err.message}。请先核对原单，勿重复支付。`);
-                break;
+                const message = err && err.message ? err.message : String(err);
+                failedTasks.push({ taskLabel, message });
+                log(`[${index + 1}/${selectedTasks.length}] ⚠️ 跳过 ${taskLabel}：${message}。已继续处理下一笔；该单需人工核对，勿重复支付。`);
             }
         }
 
-        log(`=== 批量付款完成：成功 ${successCount} 笔，失败 ${failCount} 笔 ===`);
+        const failCount = failedTasks.length;
+        log(`=== 批量付款完成：成功 ${successCount} 笔，跳过 ${failCount} 笔 ===`);
         isProcessing = false;
         await fetchLinuxDoUser();
         await fetchPendingTasks();
-        alert(`批量发款完成！\n成功: ${successCount} 笔\n失败: ${failCount} 笔`);
+        const summary = ['批量发款完成！', `成功: ${successCount} 笔`, `跳过: ${failCount} 笔`];
+        if (failCount) {
+            summary.push('', '以下订单失败后已跳过，其余订单已继续处理；请人工核对失败单，勿重复支付：');
+            failedTasks.slice(0, 10).forEach((entry) => summary.push(`· ${entry.taskLabel}：${entry.message}`));
+            if (failCount > 10) summary.push(`· …另有 ${failCount - 10} 笔`);
+        }
+        alert(summary.join('\n'));
     }
 
     async function executeSinglePayment(task, payKey, replacementCount = 0) {
@@ -897,7 +905,8 @@
             throw new Error('支付返回非 JSON 格式');
         }
         if (!payJson || payJson.error_msg !== '') {
-            throw new Error('Linux.do 未明确确认支付，请核对原单');
+            const detail = payJson && typeof payJson.error_msg === 'string' ? payJson.error_msg.trim() : '';
+            throw new Error(detail ? `Linux.do 拒绝支付：${detail}` : 'Linux.do 未明确确认支付，请核对原单');
         }
 
         log('  → [确认 4/4] 支付提交成功，上报系统确认入账...');
