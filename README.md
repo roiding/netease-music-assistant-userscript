@@ -89,6 +89,206 @@ paying-link expiry never prove that an existing payment was unpaid.
 
 `互助脚本.user.js` is the public userscript distributed to general users.
 
+## Musician VIP prerequisites (local integration, not released)
+
+The existing userscript includes a **黑胶任务** tab; there is no second
+userscript or separate installation. It is available only to effective Helpers
+(permanent or unexpired temporary), excluding consumers, restricted and banned
+accounts. Public-help-day and volunteer access do not unlock this feature.
+Each action rechecks the signed-in user through the existing `/api/me` endpoint;
+publication rechecks again after image upload. Expiry, logout and Helper-account
+changes clear the panel and abort pending requests. This is client feature gating,
+not a claim that a modified userscript cannot bypass client checks.
+
+- **刷新任务** queries the current browser's NetEase account and
+  musician VIP prerequisites. Historical 30-day plays are displayed separately
+  from task progress, including the newer percentage-based effective-play task.
+  Only the platform's completed status is treated as completion; no fixed
+  three-post count, calendar-month period or calculated play deficit is assumed.
+  On page load, the script reuses the initial Helper check and queries NetEase
+  once without opening the tab or publishing anything. Failed reads can be
+  retried manually; repeated access checks do not re-query NetEase.
+- **可领取时自动申领黑胶会员** is an explicit opt-in and is off by default.
+  Enabling the checkbox immediately refreshes the task state. When NetEase
+  reports both `isMusician=true` and `canOpen=true`, the script posts to the
+  official WEAPI claim endpoint once per task cycle, using the page's CSRF
+  cookie, AES-CBC preset/session encryption, RSA session-key envelope and a
+  cross-tab Web Lock. A successful response must be `code=200` with truthy
+  `data`; `1801` is treated as already received. Both refresh the task state.
+  `1007`, `1802`, `1803`, `301`, malformed responses, timeouts and network
+  errors are recorded as terminal for that cycle and are not retried
+  automatically. An unknown cycle is never auto-submitted. The default-off
+  choice prevents installing an update from silently claiming an entitlement.
+  A manual “申领黑胶” button remains available after checking the task state.
+- Playback remains in the existing mutual-help workflow. This feature never
+  starts another player, reports fabricated listening events, modifies help
+  targets, spends credit or stops help when a task appears complete.
+- Publishing requires a fresh task read, a user-written title/body, one owned or
+  licensed JPEG/PNG/WebP image (up to 5 MB), and explicit confirmation of the
+  destination NetEase account and content. Version 4.11.19 switches NOS token
+  allocation (`/api/nos/token/alloc` -> `/xeapi/nos/token/alloc`) and note
+  submission (`/xeapi/note/share/friends/resource`) onto the same `C` / `S` / `R`
+  XEAPI envelope used by deletion, acquiring the anti-cheat token before image
+  upload and aborting without uploading or locking if verification fails. Note
+  that `SPlayer-Dev/ncm-api-rs` only provides the underlying XEAPI transport
+  and 85 music/account routes, not note-publish or note-delete business routes.
+  It does not silently fall back to EAPI or publish
+  multiple notes to force progress. Auto-delete is an explicit opt-in and is
+  off by default.
+- The web assets define `/api/event/delete`, but a manual attempt with that
+  endpoint returned `{"msg":"illegal request!","code":403}`. That result only
+  shows the web call shape was rejected; it does not prove the account lacks
+  delete permission. A mobile capture from the same account shows the app
+  deleting a note with `POST /xeapi/event/delete`; the public `crossgg` source
+  shows a different EAPI request. The user's browser EAPI delete and the
+  page-owned web `event-del` route were both rejected with `403`, so 4.11.14
+  switched to the app's XEAPI `C` / `S` / `R` envelope. The local 4.11.19
+  implementation follows the Android reference: a `bsr/sk/get` key exchange,
+  X25519 wrapping and `POST /xeapi/event/delete` on `interface3.music.163.com`.
+  The receipt's event ID is kept as a string to avoid precision loss.
+  The mobile capture is from iOS, so it cannot be treated as a byte-for-byte
+  fixture for the Android key material or request headers. `crossgg`'s public
+  note deletion is EAPI, not XEAPI; its separately implemented XEAPI path uses
+  the older `B` / `S` / `R` envelope, while the current app capture uses
+  `C` / `S` / `R`. Do not replay or reuse captured credentials or ciphertext.
+  Auto-delete is opt-in, acts only after the same task cycle records a higher
+  picture-note day count, and marks failed or ambiguous deletions instead of
+  treating them as success. A legacy EAPI/web delete failure with no XEAPI
+  marker is rearmed once for this path; once attempted via XEAPI, failed or
+  uncertain deletions stay terminal across reloads and future upgrades.
+- The receipt is scoped to Helper and NetEase identities, with at most one
+  confirmed publication per Beijing day and a cross-tab Web Lock. Ambiguous
+  submissions remain locked even across days. The recovery button appears only
+  when a publication needs checking and requires the
+  user to verify in NetEase that no note was published; it never resubmits.
+  An explicit `code=250` plus `安全验证分享异常`, with no receipt or pending
+  polling, instead records `security-blocked`. A persistent notice disables
+  script publication across refreshes, logins and days; the ordinary
+  uncertain-result unlock cannot clear it. When an eligible picture-note task is
+  still incomplete, the panel offers an official-composer handoff that prepares
+  and copies the hashtag body in memory, opens `https://music.163.com/#/friend`,
+  and refreshes NetEase task state after the user publishes manually. Official
+  manual posts have no script receipt and are never auto-deleted. There is no
+  retry, alternate-endpoint fallback,
+  fabricated validation token or automatic CAPTCHA handling. Official-client
+  verification does not prove userscript compatibility or automatically resume
+  publication. Other 250 messages or conflicting receipts remain uncertain.
+- The XEAPI delete reads the NetEase login cookie in memory and sends it only to
+  the validated NetEase XEAPI host; it is not copied to the Helper service,
+  persisted or exported. NOS uploads use anonymous extension requests, a narrow
+  validated NetEase hostname, HTTPS and only the allocated upload token. Draft
+  text/images remain in memory, not GM storage.
+
+### Image transport diagnostics
+
+The Tampermonkey metadata declares `@connect 127.net` (covering subdomains
+without a `*.127.net` pattern), `interface.music.163.com`,
+`interface3.music.163.com`. Runtime upload requests are
+still limited to HTTPS `wanproxy.127.net/lbs` discovery and validated
+`nosup-*.127.net` upload nodes. Reinstall the updated script to apply metadata
+permission changes; reloading the music page alone cannot update those grants.
+
+Uploads follow the observed web client: query LBS with the allocated bucket,
+then POST a Blob with the allocated NOS token and confirm the image metadata.
+The earlier raw ArrayBuffer/PUT combination is removed. A separate 60-second
+deadline aborts hung requests because Tampermonkey's fetch mode (selected by
+`anonymous` / `redirect`) may not honor its `timeout` option on Chrome.
+No cookies or upload tokens are printed in diagnostic messages.
+
+The **调试与异常处理 → 测试图片查询连接（不上传）** button checks only public
+node discovery after validating Helper access. Success does not prove that a
+particular image can be uploaded. Publishing shows four stages (allocate,
+discover, transfer, confirm) and transport errors identify the stage and host.
+An image-transport failure stops before note submission and does not create a
+published receipt. Requests are not automatically retried. A manual test on
+2026-12-03 reached submission; the inspected note page did not show a new note.
+An earlier attempt used EAPI and still failed. The user subsequently supplied
+a real response: `code=250`, `message=安全验证分享异常`, no event or id, and
+`needPolling=false`. This establishes a server-side security-verification
+rejection, not a plaintext-API bug. The exact
+verification prerequisite is still unverified. Merely having a logged-in
+cookie or matching encryption does not prove that publication is permitted.
+
+Version 4.11.10 replaced the experimental EAPI publishing attempt with the
+page-owned web composer request path, and hardened SDK loading, token timeout
+and failure classification. Version 4.11.11 added opt-in automatic deletion
+after a verified progress increase and resumes pending checks after a page
+reload. Version 4.11.14 replaced the rejected EAPI/web deletes with the app's
+XEAPI `C` / `S` / `R` envelope. Version 4.11.16 keeps the same envelope but
+uses one coherent Android device identity: matching UA, `x-appver`, OS,
+device ID and identity cookies, sent through `GM_xmlhttpRequest` so the browser
+cannot substitute its desktop UA. Version 4.11.19 unifies NOS token allocation,
+note publication and note deletion on that `C` / `S` / `R` XEAPI transport
+(`bsr/sk/get`, X25519 + AES-128-GCM session wrapping, URL-safe unpadded `C` and
+standard Base64 `S`/`R`), fixes a `payload` TDZ shadowing bug in
+`musicianXeapiRequest`, adds local deadline enforcement and a same-origin
+`/xeapi/` fallback when `GM_cookie` cannot read HttpOnly `MUSIC_U`, adds an
+explicit debug button to test-delete the recorded published note, and preserves
+64-bit integer IDs during XEAPI response
+decoding. A 2026-12-02 real-account attempt through the web composer accepted a
+public note; a later XEAPI publish attempt returned `code=250`
+(`安全验证分享异常`) because the payload had been copied from the daily-song
+share flow (`checkToken`, `pubSource=dailySongShare`, `needsGuardianToken`,
+song-share session fields). XEAPI deletion itself succeeded. Since 4.11.22 both
+publication and deletion use XEAPI, and publication sends only the minimal note
+body documented by `3899/ncmm` (`title`, `msg`, `type=noresource`, `pics`,
+`uuid`, `addComment`, `privacySetting`, `socialSpaceVisible`). Publication and
+deletion still need a real end-to-end run on the new payload.
+Only numeric HTTP/API codes and the local outcome are persisted; the known
+security message is mapped to fixed local copy. Raw responses, cookies and
+validation tokens are not logged or stored. Non-JSON/empty responses remain
+uncertain without assuming they are encrypted. Old uncertain records contain
+no saved response and cannot be retroactively reclassified from their state
+alone; installing this version does not unlock them or require a new post.
+A `security-blocked` receipt written by an older publisher version is not
+reused as a permanent lock: it can be cleared through the reviewed-resolve
+button, while a block written by the current version stays locked.
+
+This implementation has mocked regression coverage and one user-reported
+successful authenticated publication on the web path. That report does not prove
+every account, cross-tab case or subsequent task-credit change is reliable. If
+the endpoint requires additional verification or changes protocol, the feature
+stops rather than claiming success or retrying publication. Task credit still
+requires real-account verification. Automatic content sourcing and daily
+scheduling are not implemented yet. Automatic deletion and automatic WEAPI VIP
+claiming are implemented locally but still need a real logged-in browser
+verification; the claim path has only synthetic encryption/response tests. The
+local candidate is 4.11.22; the backend minimum remains 4.11.7. These changes
+have not been published to Greasy Fork or deployed to the Worker.
+
+### Web publisher investigation
+
+The inspected `3899/ncmm` checkout contains v1.2.11 public distribution files,
+not the full Go publishing source. Do not describe the older reference as a
+verified match for the current ncmm release.
+
+On 2026-12-03 the public script loaded by `https://music.163.com/friend`
+(`core_bed3a891fcb580c670f4f4c1580f79b0.js`) declares the web share route as
+`/api/share/friends/resource`; its request wrapper converts applicable requests
+to WEAPI and includes CSRF. The built-in share composer obtains `checkToken`
+from its own verification SDK before submitting text and picture metadata. If
+an activity is supplied, it sends `actId` and may prepend the activity hashtag.
+This supports investigating the existing web composer instead of assuming EAPI
+is required. It does not prove that a typed hashtag alone earns VIP task credit,
+or that an absent token is the sole cause of the observed security rejection.
+
+Next verification should compare the musician task progress before and after the
+successful publication, then continue only if NetEase records the expected daily
+progress. Preserve existing locks; do not probe alternate publishing routes with
+real content, fabricate verification values, or call every non-JSON response
+encrypted. 4.11.22 replaces the earlier web-composer publication with the minimal XEAPI
+note body; only the web path has a user-reported successful authenticated
+publication so far.
+Automated publication from a server-side content pool remains unimplemented.
+
+The planned automation uses a server-side content pool rather than shipping
+content in the userscript. A curated pool of note records (text plus an external
+image-host URL and provenance metadata) would live in Cloudflare storage; image
+bytes stay on the image host to avoid duplicating storage. Selection and the
+one-note-per-eligible-Helper-per-day rule must be enforced server-side, not by
+repeatedly drawing in the browser. The exact publishing schedule, content
+eligibility, duplicate handling and retry rules await the user's specification.
+
 ## Red Packet Amounts (4.10.4)
 
 The public music script 4.10.4 shows the assigned LDC amount immediately after
@@ -165,7 +365,7 @@ to act in the existing payment assistant.
   can delay broadcast; the release time is enforced server-side regardless.
 
 Public script updates remain on Greasy Fork. The standalone payment assistant
-stays on 1.0.8 and is not modified by this release.
+is versioned separately from the public music script.
 
 ## Administrator Userscript: `Linux.do自动付款助手.user.js`
 
@@ -180,6 +380,11 @@ Features:
 - Reads up to 50 pending rcredit redemptions and 50 red-packet claims (`GET /api/admin/redemptions/auto-pay-tasks`) without creating orders. Each task has a type-qualified identity; packet payouts never debit rcredit.
 - Performs zero-trust double-checking against Linux.do's official order API (`status === pending`, payee, amount, payer UID) before submitting payment.
 - Batch auto-pays verified orders in one click and reports confirmation back to the Worker backend.
+
+Version 1.0.9 keeps a batch running when a single order fails: the failing
+order is skipped, its Linux.do error is surfaced for manual review, and the
+remaining orders are still paid. This prevents one frozen withdrawal or packet
+claim (for example `测试模式下无法处理订单`) from blocking everyone else.
 
 Version 1.0.8 checks Credit identity, queries payment details and submits payment
 with native same-origin `fetch` and `credentials: include` on credit.linux.do.

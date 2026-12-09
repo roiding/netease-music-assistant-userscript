@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐互助播放脚本
 // @namespace    http://tampermonkey.net/
-// @version      4.11.7
+// @version      4.11.22
 // @description  网易云互助播放，支持 LDC 红包、钱包与互助功能。
 // @author       Netease Music Helper
 // @license      Copyright Netease Music Helper
@@ -15,12 +15,18 @@
 // @grant        GM_setValue
 // @grant        GM_getValue
 // @grant        GM_deleteValue
+// @grant        GM_listValues
 // @grant        GM_addValueChangeListener
 // @grant        GM_removeValueChangeListener
+// @grant        GM_cookie
 // @grant        GM_addStyle
 // @grant        unsafeWindow
 // @connect      roiding.dpdns.org
 // @connect      netease.ran-ding.gq
+// @connect      wanproxy.127.net
+// @connect      127.net
+// @connect      interface.music.163.com
+// @connect      interface3.music.163.com
 // ==/UserScript==
 
 (function() {
@@ -28,7 +34,37 @@
     if (window.self !== window.top) return;
 
     const SERVICE_ORIGINS = ['https://roiding.dpdns.org', 'https://netease.ran-ding.gq'];
-    const CURRENT_VERSION = '4.11.7';
+    const CURRENT_VERSION = '4.11.22';
+    const MUSICIAN_NOTE_TOPIC = '#音乐人黑胶VIP免费申领#';
+    const MUSICIAN_VERIFY_SCENE = 'bd5d2f973ef74cd2a61325a412ae54d9';
+    const MUSICIAN_NOTE_AUTO_DELETE_KEY = 'musicHelperMusicianNoteAutoDelete';
+    const MUSICIAN_VIP_AUTO_CLAIM_KEY = 'musicHelperMusicianVipAutoClaim';
+    const MUSICIAN_VIP_CLAIM_LOCK = 'music-helper-musician-vip-claim';
+    const MUSICIAN_VIP_GET_PATH = '/api/nmusician/workbench/special/right/vip/get';
+    const MUSICIAN_WEAPI_MODULUS = '00e0b509f6259df8642dbc35662901477df22677ec152b5ff68ace615bb7b725152b3ab17a876aea8a5aa76d2e417629ec4ee341f56135fccf695280104e0312ecbda92557c93870114af6c9d05c4f7f0c3685b7a46bee255932575cce10b424d813cfe4875d3e82047b97ddef52741d546b8e289dc6935b3ece0462db0a22b8e7';
+    const MUSICIAN_WEAPI_EXPONENT = '010001';
+    const MUSICIAN_WEAPI_PRESET_KEY = '0CoJUm6Qyw8W8jud';
+    const MUSICIAN_WEAPI_IV = '0102030405060708';
+    const MUSICIAN_NOTE_PROGRESS_DELAY_MS = 5 * 60 * 1000;
+    const MUSICIAN_NOTE_PROGRESS_INTERVAL_MS = 60 * 1000;
+    const MUSICIAN_NOTE_PROGRESS_MAX_ATTEMPTS = 5;
+    const MUSICIAN_EAPI_KEY = 'e82ckenh8dichen8';
+    const MUSICIAN_XEAPI_STATIC_KEY = 'ab1d5a430f6bb04a3f01e81ddd72bd916d5ce591248ac128714806d7f8fb1b84';
+    const MUSICIAN_XEAPI_SIGN_KEY = 'mUHCwVNWJbunMqAHf5MImuirT6plvs6VSFW62MGHstFQxhBGdEoIhLItH3djc4+FB/OKty3+lL2rGeoFBpVe5g==';
+    const MUSICIAN_XEAPI_DEVICE_KEY = 'musicHelperMusicianXeapiDevice';
+    const MUSICIAN_XEAPI_APP_VERSION = '9.5.61';
+    const MUSICIAN_XEAPI_OS = 'android';
+    const MUSICIAN_XEAPI_OS_VERSION = '12';
+    const MUSICIAN_XEAPI_USER_AGENT = 'NeteaseMusic/9.5.61.260802021928(9005061);Dalvik/2.1.0 (Linux; U; Android 12; HBN-AL00 Build/cd737a2.0)';
+    const MUSICIAN_XEAPI_MODEL = 'HBN-AL00';
+    const MUSICIAN_XEAPI_VERSION_CODE = '9005061';
+    const MUSICIAN_XEAPI_KEY_URL = 'https://interface.music.163.com/api/bsr/sk/get';
+    const MUSICIAN_XEAPI_ENDPOINT = 'https://interface3.music.163.com/xeapi';
+    const MUSICIAN_XEAPI_SAME_ORIGIN_ENDPOINT = 'https://music.163.com/xeapi';
+    const MUSICIAN_XEAPI_DELETE_PATH = '/xeapi/event/delete';
+    const MUSICIAN_XEAPI_SHARE_PATH = '/xeapi/note/share/friends/resource';
+    const MUSICIAN_XEAPI_NOS_TOKEN_PATH = '/api/nos/token/alloc';
+    const MUSICIAN_XEAPI_IMG_INFO_PATH = '/api/upload/event/img/v1';
     const UPDATE_FALLBACK_URL = 'https://greasyfork.org/scripts';
     const MIN_HELP_TRACK_DURATION_MS = 30 * 1000;
     const LINUXDO_PROBE_SOURCE = 'music-helper-linuxdo-probe';
@@ -108,6 +144,16 @@
     let redPacketConnecting = false;
     let redPacketLastPong = 0;
     let paymentNotificationRequest = null;
+    let musicianTaskSnapshot = null;
+    let musicianTaskBusy = false;
+    let musicianTaskEpoch = 0;
+    let musicianTaskController = null;
+    let musicianTaskScope = '';
+    let musicianTaskAutoLoadedUserId = '';
+    let musicianNoteProgressTimer = null;
+    let musicianNoteProgressBusy = false;
+    let musicianXeapiKeyCache = null;
+    let musicianXeapiDeviceId = '';
 
     const TAB_INSTANCE_ID = getOrCreateTabInstanceId();
 
@@ -1209,8 +1255,1962 @@
         updatePrimaryAction();
     }
 
+    function canUseMusicianTasks() {
+        if (upgradeRequired || !GM_getValue(TOKEN_KEY, '') || !isCurrentUserHelper() || currentUserState.isBanned) return false;
+        const expiry = currentUserState.helperExpiresAt;
+        return !expiry || Date.parse(expiry) > Date.now();
+    }
+
+    function resetMusicianTasks() {
+        musicianTaskEpoch += 1;
+        if (musicianTaskController) musicianTaskController.abort();
+        stopMusicianNoteProgressCheck();
+        musicianTaskSnapshot = null;
+        for (const id of ['musician-note-title', 'musician-note-body', 'musician-note-image', 'musician-note-official-body']) {
+            const element = document.getElementById(id);
+            if (element) element.value = '';
+        }
+        const official = document.getElementById('musician-note-official');
+        if (official) official.hidden = true;
+        const summary = document.getElementById('musician-task-summary');
+        const list = document.getElementById('musician-task-list');
+        const meta = document.getElementById('musician-task-meta');
+        const state = document.getElementById('musician-task-state');
+        if (summary) summary.textContent = '请先登录网易云音乐';
+        if (list) list.textContent = '';
+        if (meta) meta.textContent = '';
+        if (state) {
+            state.textContent = '未读取';
+            state.className = 'musician-state';
+        }
+        const receipt = document.getElementById('musician-note-receipt');
+        if (receipt) {
+            receipt.textContent = '';
+            receipt.hidden = true;
+        }
+        const vipReceipt = document.getElementById('musician-vip-receipt');
+        if (vipReceipt) {
+            vipReceipt.textContent = '';
+            vipReceipt.hidden = true;
+        }
+        setMusicianTaskStatus('');
+    }
+
+    function updateMusicianTaskAccess() {
+        const allowed = canUseMusicianTasks();
+        if (!allowed) musicianTaskAutoLoadedUserId = '';
+        const scope = allowed ? `${currentHelperUserId()}:${GM_getValue(TOKEN_KEY, '')}` : '';
+        if (scope !== musicianTaskScope) {
+            musicianTaskScope = scope;
+            resetMusicianTasks();
+        }
+        const tab = document.getElementById('musician-task-tab');
+        const panel = document.getElementById('musician-task-panel');
+        if (tab) tab.hidden = !allowed;
+        if (panel) {
+            panel.hidden = !allowed;
+            if (!allowed && panel.classList.contains('active')) activateHelperTab('help');
+        }
+        const record = allowed && musicianTaskSnapshot
+            ? GM_getValue(musicianNoteRecordKey({ helperId: currentHelperUserId() }, musicianTaskSnapshot.account.id), null)
+            : null;
+        const blockReason = musicianNoteBlockReason(record);
+        const official = document.getElementById('musician-note-official');
+        if (official) {
+            const task = musicianNotebookProgress(musicianTaskSnapshot);
+            const showOfficial = record?.state === 'security-blocked' && record?.noteVersion === CURRENT_VERSION
+                && musicianTaskSnapshot?.info.isMusician === true
+                && Boolean(task && !task.done);
+            if (showOfficial && official.hidden) {
+                const body = document.getElementById('musician-note-official-body');
+                if (body) body.value = musicianOfficialNoteText(document.getElementById('musician-note-body')?.value);
+            }
+            official.hidden = !showOfficial;
+        }
+        const canManualDeleteTest = record?.state === 'published' && record.deleteState !== 'deleted'
+            && /^[1-9]\d*$/.test(String(record.eventId || ''));
+        const vipRecord = allowed && musicianTaskSnapshot
+            ? GM_getValue(musicianVipClaimRecordKey({ helperId: currentHelperUserId() }, musicianTaskSnapshot.account.id), null)
+            : null;
+        const vipCycle = musicianTaskSnapshot ? musicianVipClaimCycle(musicianTaskSnapshot) : '';
+        const vipBlockReason = musicianVipClaimBlockReason(vipRecord, vipCycle);
+        const vipReceiptText = musicianVipClaimReceiptText(vipRecord, musicianTaskSnapshot);
+        const canManualVipClaim = Boolean(allowed && musicianTaskSnapshot && musicianVipClaimEligible(musicianTaskSnapshot));
+        const canResolveVip = Boolean(allowed && musicianTaskSnapshot && musicianVipClaimSameCycle(vipRecord, vipCycle)
+            && ['pending', 'uncertain', 'account-abnormal', 'not-musician', 'not-satisfied', 'not-logged-in'].includes(vipRecord?.state));
+        for (const id of ['musician-task-refresh', 'musician-vip-claim', 'musician-vip-resolve', 'musician-image-probe', 'musician-note-publish', 'musician-note-resolve', 'musician-note-delete-test', 'musician-note-official-copy', 'musician-note-official-refresh']) {
+            const button = document.getElementById(id);
+            const needsSnapshot = id === 'musician-vip-claim' || id === 'musician-vip-resolve'
+                || id === 'musician-note-publish' || id === 'musician-note-resolve' || id === 'musician-note-delete-test';
+            if (button) button.disabled = !allowed || musicianTaskBusy || (needsSnapshot && !musicianTaskSnapshot)
+                || (id === 'musician-vip-claim' && (!canManualVipClaim || !!vipBlockReason))
+                || (id === 'musician-vip-resolve' && !canResolveVip)
+                || (id === 'musician-note-publish' && !!blockReason)
+                || (id === 'musician-note-delete-test' && !canManualDeleteTest);
+        }
+        const autoClaim = document.getElementById('musician-vip-auto-claim');
+        if (autoClaim) {
+            autoClaim.disabled = !allowed;
+            autoClaim.checked = musicianVipAutoClaimEnabled();
+        }
+        const claimButton = document.getElementById('musician-vip-claim');
+        if (claimButton) claimButton.hidden = !canManualVipClaim;
+        const vipResolveButton = document.getElementById('musician-vip-resolve');
+        if (vipResolveButton) vipResolveButton.hidden = !canResolveVip;
+        const vipReceipt = document.getElementById('musician-vip-receipt');
+        if (vipReceipt) {
+            vipReceipt.textContent = vipReceiptText;
+            vipReceipt.hidden = !vipReceiptText;
+        }
+        const autoDelete = document.getElementById('musician-note-auto-delete');
+        if (autoDelete) {
+            autoDelete.disabled = !allowed;
+            autoDelete.checked = musicianNoteAutoDeleteEnabled();
+        }
+        const resolveButton = document.getElementById('musician-note-resolve');
+        if (resolveButton) resolveButton.hidden = !['pending', 'uncertain'].includes(record?.state)
+            && !(record?.state === 'security-blocked' && record?.noteVersion !== CURRENT_VERSION);
+        const deleteTestButton = document.getElementById('musician-note-delete-test');
+        if (deleteTestButton) deleteTestButton.hidden = !canManualDeleteTest;
+        const receipt = document.getElementById('musician-note-receipt');
+        if (receipt) {
+            receipt.textContent = blockReason;
+            receipt.hidden = !blockReason;
+        }
+        const tabs = document.querySelector('.helper-tabs');
+        if (tabs) tabs.style.gridTemplateColumns = `repeat(${allowed ? 4 : 3}, minmax(0, 1fr))`;
+        resumeMusicianNoteProgressCheck();
+    }
+
+    function refreshMusicianTasksOnLoad(verifiedUser) {
+        if (verifiedUser !== currentUserState || !canUseMusicianTasks() || musicianTaskBusy) return;
+        const userId = currentHelperUserId();
+        if (!userId || musicianTaskAutoLoadedUserId === userId) return;
+        musicianTaskAutoLoadedUserId = userId;
+        return runMusicianTaskAction('refresh', verifiedUser);
+    }
+
+    function setMusicianTaskStatus(message) {
+        const element = document.getElementById('musician-task-status');
+        if (element) {
+            element.textContent = message || '';
+            element.hidden = !message;
+        }
+    }
+
+    function musicianOfficialNoteText(body) {
+        const text = String(body || '').trim();
+        if (!text) return MUSICIAN_NOTE_TOPIC;
+        return text.includes(MUSICIAN_NOTE_TOPIC) ? text : `${MUSICIAN_NOTE_TOPIC} ${text}`;
+    }
+
+    async function copyMusicianOfficialNote() {
+        updateMusicianTaskAccess();
+        const official = document.getElementById('musician-note-official');
+        const draft = document.getElementById('musician-note-official-body');
+        if (!official || official.hidden || !draft || musicianTaskBusy) return;
+        const text = musicianOfficialNoteText(draft.value);
+        if (text.length > 2000) {
+            setMusicianTaskStatus('加上任务话题后超过 2000 字，请缩短正文。');
+            return;
+        }
+        draft.value = text;
+        const epoch = musicianTaskEpoch;
+        let copied = false;
+        try {
+            await navigator.clipboard.writeText(text);
+            copied = true;
+        } catch {}
+        if (epoch !== musicianTaskEpoch || official.hidden || !canUseMusicianTasks()) return;
+        if (!copied) {
+            draft.focus();
+            draft.select();
+        }
+        setMusicianTaskStatus(copied ? '已复制正文。请在网易云官方编辑器粘贴、选图并发布。'
+            : '浏览器未允许自动复制；已选中文本，可以手动复制。');
+    }
+
+    function assertMusicianTaskContext(context) {
+        if (context.epoch !== musicianTaskEpoch || context.signal.aborted || !canUseMusicianTasks()
+            || context.helperId !== currentHelperUserId() || context.token !== GM_getValue(TOKEN_KEY, '')) {
+            throw new Error('Helper 登录或资格已变化，操作已停止，请重新读取任务。');
+        }
+    }
+
+    async function verifyMusicianHelper(context) {
+        assertMusicianTaskContext(context);
+        const result = await callAPI('GET', '/me');
+        assertMusicianTaskContext(context);
+        if (!result || !result.user || String(result.user.userId) !== context.helperId) {
+            throw new Error('无法确认当前 Helper 资格，未执行网易云操作。');
+        }
+        currentUserState = result.user;
+        updatePrimaryAction();
+        assertMusicianTaskContext(context);
+    }
+
+    function parseMusicianJson(text) {
+        return JSON.parse(text.replace(/"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g,
+            (literal) => /^-?\d{16,}$/.test(literal) ? JSON.stringify(literal) : literal));
+    }
+
+    function musicianCsrfToken() {
+        const csrfMatch = String(document.cookie || '').match(/(?:^|;\s*)__csrf=([^;]*)/);
+        return csrfMatch ? decodeURIComponent(csrfMatch[1]) : '';
+    }
+
+    async function musicianRequest(context, path, data = null) {
+        assertMusicianTaskContext(context);
+        const allowedPaths = new Set([
+            '/api/nuser/account/get', '/api/nmusician/workbench/special/right/vip/info',
+            '/upload/event/img/v1',
+        ]);
+        const url = new URL(path, window.location.origin);
+        if (url.origin !== window.location.origin || !allowedPaths.has(url.pathname)) throw new Error('不允许的网易云接口');
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        context.signal.addEventListener('abort', abort, { once: true });
+        const timer = setTimeout(abort, 20000);
+        try {
+            const csrf = musicianCsrfToken();
+            const body = data === null ? undefined : new URLSearchParams({ ...data, csrf_token: csrf }).toString();
+            assertMusicianTaskContext(context);
+            const response = await fetch(url.href, {
+                method: data === null ? 'GET' : 'POST',
+                credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: controller.signal,
+                headers: data === null ? { Accept: 'application/json' } : { Accept: 'application/json',
+                    'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+                },
+                body,
+            });
+            const bytes = new Uint8Array(await response.arrayBuffer());
+            assertMusicianTaskContext(context);
+            if (!response.ok) {
+                const error = new Error(`网易云接口 HTTP ${response.status}，未自动重试。`);
+                error.httpStatus = response.status;
+                throw error;
+            }
+            const text = new TextDecoder().decode(bytes);
+            let payload;
+            try { payload = parseMusicianJson(text); } catch {
+                const error = new Error(`网易云接口返回${bytes.length ? '非 JSON 响应' : '空响应'}，未自动重试。`);
+                error.httpStatus = response.status;
+                error.responseFormat = bytes.length ? 'non-json' : 'empty';
+                throw error;
+            }
+            const code = /^\d{3}$/.test(String(payload?.code)) ? Number(payload.code) : null;
+            if (code !== 200) {
+                const hasReceipt = !!(payload?.id || payload?.event || payload?.needPolling);
+                const securityBlocked = code === 250 && !hasReceipt
+                    && [payload?.message, payload?.msg].some((message) => typeof message === 'string' && message.trim() === '安全验证分享异常');
+                const error = new Error(securityBlocked ? musicianNoteBlockReason({ state: 'security-blocked', noteVersion: CURRENT_VERSION })
+                    : `网易云接口返回 ${code ?? '未知状态'}，请检查登录、任务资格或在 App 中完成验证。`);
+                error.httpStatus = response.status;
+                error.apiCode = code;
+                error.code = code;
+                error.hasReceipt = hasReceipt;
+                throw error;
+            }
+            return payload;
+        } finally {
+            clearTimeout(timer);
+            context.signal.removeEventListener('abort', abort);
+        }
+    }
+
+    function musicianAesCbcEncryptBase64(plaintext, keyText) {
+        const encoder = new TextEncoder();
+        const keyBytes = encoder.encode(keyText);
+        const iv = encoder.encode(MUSICIAN_WEAPI_IV);
+        if (keyBytes.length !== 16 || iv.length !== 16) throw new Error('WEAPI 加密参数无效。');
+        const bytes = encoder.encode(plaintext);
+        const padding = 16 - (bytes.length % 16);
+        const padded = new Uint8Array(bytes.length + padding);
+        padded.set(bytes);
+        padded.fill(padding, bytes.length);
+        const roundKey = musicianAesExpandKey(keyBytes);
+        const output = new Uint8Array(padded.length);
+        let previous = iv;
+        for (let offset = 0; offset < padded.length; offset += 16) {
+            const block = padded.slice(offset, offset + 16);
+            for (let index = 0; index < 16; index += 1) block[index] ^= previous[index];
+            musicianAesEncryptBlock(block, roundKey);
+            output.set(block, offset);
+            previous = block;
+        }
+        return bytesToBase64(output);
+    }
+
+    function musicianWeapiSessionKey() {
+        const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+        const bytes = musicianRandomBytes(16);
+        let output = '';
+        for (let index = 0; index < 16; index += 1) output += alphabet[bytes[index] % alphabet.length];
+        return output;
+    }
+
+    function musicianWeapiRsa(text, exponentHex = MUSICIAN_WEAPI_EXPONENT, modulusHex = MUSICIAN_WEAPI_MODULUS) {
+        let plain = 0n;
+        for (let index = 0; index < text.length; index += 1) {
+            plain += BigInt(text.charCodeAt(index)) << BigInt(8 * index);
+        }
+        const modulus = BigInt(`0x${modulusHex}`);
+        let base = plain % modulus;
+        let exponent = BigInt(`0x${exponentHex}`);
+        let result = 1n;
+        while (exponent > 0n) {
+            if (exponent & 1n) result = (result * base) % modulus;
+            base = (base * base) % modulus;
+            exponent >>= 1n;
+        }
+        const hex = result.toString(16);
+        const pad = (4 - (hex.length % 4)) % 4;
+        return '0'.repeat(pad) + hex;
+    }
+
+    function musicianWeapiEncode(payload) {
+        const sessionKey = musicianWeapiSessionKey();
+        const first = musicianAesCbcEncryptBase64(JSON.stringify(payload || {}), MUSICIAN_WEAPI_PRESET_KEY);
+        const encText = musicianAesCbcEncryptBase64(first, sessionKey);
+        const encSecKey = musicianWeapiRsa(sessionKey);
+        return new URLSearchParams({ params: encText, encSecKey }).toString();
+    }
+
+    async function musicianWeapiRequest(context, path, data = {}) {
+        assertMusicianTaskContext(context);
+        const allowedPaths = new Set([MUSICIAN_VIP_GET_PATH]);
+        const url = new URL(path, window.location.origin);
+        if (url.origin !== window.location.origin || !allowedPaths.has(url.pathname)) throw new Error('不允许的网易云 WEAPI 接口');
+        url.pathname = url.pathname.replace(/^\/api\//, '/weapi/');
+        const csrf = musicianCsrfToken();
+        const payload = { ...(data || {}) };
+        if (csrf) {
+            payload.csrf_token = csrf;
+            url.search = new URLSearchParams({ csrf_token: csrf }).toString();
+        } else {
+            url.search = '';
+        }
+        const body = musicianWeapiEncode(payload);
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        context.signal.addEventListener('abort', abort, { once: true });
+        const timer = setTimeout(abort, 20000);
+        try {
+            assertMusicianTaskContext(context);
+            const response = await fetch(url.href, {
+                method: 'POST',
+                credentials: 'same-origin',
+                cache: 'no-store',
+                redirect: 'error',
+                signal: controller.signal,
+                headers: {
+                    Accept: 'application/json',
+                    'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+                },
+                body,
+            });
+            const bytes = new Uint8Array(await response.arrayBuffer());
+            assertMusicianTaskContext(context);
+            if (!response.ok) {
+                const error = new Error(`网易云 WEAPI 接口 HTTP ${response.status}`);
+                error.httpStatus = response.status;
+                throw error;
+            }
+            const text = new TextDecoder().decode(bytes);
+            let parsed;
+            try {
+                parsed = parseMusicianJson(text);
+            } catch {
+                const error = new Error(`网易云 WEAPI 接口返回${bytes.length ? '非 JSON 响应' : '空响应'}`);
+                error.httpStatus = response.status;
+                error.responseFormat = bytes.length ? 'non-json' : 'empty';
+                throw error;
+            }
+            return { httpStatus: response.status, payload: parsed };
+        } finally {
+            clearTimeout(timer);
+            context.signal.removeEventListener('abort', abort);
+        }
+    }
+
+    function musicianVipAutoClaimEnabled() {
+        return GM_getValue(MUSICIAN_VIP_AUTO_CLAIM_KEY, false) === true;
+    }
+
+    function musicianVipClaimRecordKey(context, accountId) {
+        return `musicHelperMusicianVipClaim:v1:${context.helperId}:${accountId}`;
+    }
+
+    function musicianVipClaimCycle(snapshot) {
+        const value = snapshot?.cycle ?? snapshot?.info?.furtherVipGetTime ?? snapshot?.info?.furtherTaskStartTime;
+        if (value === null || value === undefined || value === '' || value === 0 || value === '0') return '';
+        return String(value).trim();
+    }
+
+    function musicianVipClaimSameCycle(record, cycle) {
+        return String(record?.cycle || '') === String(cycle || '');
+    }
+
+    function musicianVipClaimEligible(snapshot) {
+        return Boolean(snapshot?.info?.isMusician === true && snapshot?.info?.canOpen === true);
+    }
+
+    function musicianVipClaimStatusText(record) {
+        if (!record?.state || record.state === 'manually-cleared') return '';
+        if (record.state === 'claimed') return '本期黑胶会员已由脚本申领成功。';
+        if (record.state === 'already-received') return '本期黑胶会员已领取（code 1801），无需重复申领。';
+        if (record.state === 'account-abnormal') return '网易云提示账号存在异常，暂不支持领取权益（code 1007），本周期已停止自动申领。';
+        if (record.state === 'not-musician') return '当前账号未满足音乐人身份要求（code 1802），本周期不再自动申领。';
+        if (record.state === 'not-satisfied') return '当前账号未达到本期黑胶会员领取条件（code 1803），本周期不再自动申领。';
+        if (record.state === 'not-logged-in') return '上次申领时网易云登录态失效（code 301），未自动重试；请确认登录后手动申领或解除锁定。';
+        if (record.state === 'pending') return '黑胶会员申领正在处理或上次结果未确认，不会自动重试。请先到音乐人「黑胶会员」页面核对。';
+        const detail = record.apiCode !== undefined && record.apiCode !== null ? `网易云 code ${record.apiCode}`
+            : record.responseFormat === 'missing-data' ? '接口返回 code 200 但缺少结果数据'
+            : record.responseFormat === 'non-json' ? `HTTP ${record.httpStatus}，非 JSON 响应`
+            : record.responseFormat === 'empty' ? `HTTP ${record.httpStatus}，空响应`
+            : record.httpStatus ? `HTTP ${record.httpStatus}`
+            : '网络请求异常';
+        return `黑胶会员申领结果未确认（${detail}），已锁定本周期自动申领，不会自动重试。请先到音乐人「黑胶会员」页面核对。`;
+    }
+
+    function musicianVipClaimBlockReason(record, cycle) {
+        if (!record?.state || record.state === 'manually-cleared') return '';
+        if (!musicianVipClaimSameCycle(record, cycle)) return '';
+        return musicianVipClaimStatusText(record);
+    }
+
+    function musicianVipClaimReceiptText(record, snapshot) {
+        if (!record?.state || record.state === 'manually-cleared' || !snapshot) return '';
+        const cycle = musicianVipClaimCycle(snapshot);
+        if (musicianVipClaimSameCycle(record, cycle)) return musicianVipClaimStatusText(record);
+        if ((record.state === 'claimed' || record.state === 'already-received') && snapshot?.info?.canOpen === false) {
+            return musicianVipClaimStatusText(record);
+        }
+        return '';
+    }
+
+    function classifyMusicianVipClaimResult(payload, httpStatus) {
+        const code = /^\d+$/.test(String(payload?.code)) ? Number(payload.code) : null;
+        if (code === 200 && Boolean(payload?.data)) {
+            return { state: 'claimed', httpStatus, apiCode: 200, shouldRefresh: true };
+        }
+        if (code === 200) {
+            return { state: 'uncertain', httpStatus, apiCode: 200, responseFormat: 'missing-data' };
+        }
+        if (code === 1801) return { state: 'already-received', httpStatus, apiCode: 1801, shouldRefresh: true };
+        if (code === 1802) return { state: 'not-musician', httpStatus, apiCode: 1802 };
+        if (code === 1803) return { state: 'not-satisfied', httpStatus, apiCode: 1803 };
+        if (code === 1007) return { state: 'account-abnormal', httpStatus, apiCode: 1007 };
+        if (code === 301) return { state: 'not-logged-in', httpStatus, apiCode: 301 };
+        return { state: 'uncertain', httpStatus, apiCode: code };
+    }
+
+    function classifyMusicianVipClaimError(error) {
+        return {
+            state: 'uncertain',
+            httpStatus: Number.isInteger(error?.httpStatus) ? error.httpStatus : null,
+            apiCode: Number.isInteger(error?.apiCode) ? error.apiCode : null,
+            responseFormat: error?.responseFormat || (error?.httpStatus ? null : 'network'),
+        };
+    }
+
+    async function executeMusicianVipClaim(context, snapshot, options = {}) {
+        const manual = options.manual === true;
+        assertMusicianTaskContext(context);
+        await verifyMusicianHelper(context);
+        const expectedId = snapshot.account.id;
+        await readMusicianAccount(context, expectedId);
+        if (!manual && !musicianVipAutoClaimEnabled()) return { handled: false };
+        if (!musicianVipClaimEligible(snapshot)) {
+            if (manual) throw new Error('当前尚未满足黑胶会员申领条件（需为音乐人且平台返回可领取）。');
+            return { handled: false };
+        }
+        const recordKey = musicianVipClaimRecordKey(context, expectedId);
+        const cycle = musicianVipClaimCycle(snapshot);
+        const existing = GM_getValue(recordKey, null);
+        const blocked = musicianVipClaimBlockReason(existing, cycle);
+        if (blocked) {
+            if (manual) throw new Error(blocked);
+            return { handled: false };
+        }
+        const pendingRecord = {
+            state: 'pending',
+            cycle,
+            accountId: expectedId,
+            at: Date.now(),
+            httpStatus: null,
+            apiCode: null,
+        };
+        GM_setValue(recordKey, pendingRecord);
+        updateMusicianTaskAccess();
+        setMusicianTaskStatus('正在通过官方 WEAPI 申领黑胶会员，结果未明前不会重试…');
+        let outcome;
+        try {
+            const response = await musicianWeapiRequest(context, MUSICIAN_VIP_GET_PATH, {});
+            outcome = classifyMusicianVipClaimResult(response.payload, response.httpStatus);
+        } catch (error) {
+            if (context.epoch !== musicianTaskEpoch || context.signal.aborted || !canUseMusicianTasks()) throw error;
+            outcome = classifyMusicianVipClaimError(error);
+        }
+        assertMusicianTaskContext(context);
+        if (outcome.httpStatus !== null) await readMusicianAccount(context, expectedId);
+        assertMusicianTaskContext(context);
+        const nextRecord = {
+            ...pendingRecord,
+            state: outcome.state,
+            httpStatus: outcome.httpStatus ?? null,
+            apiCode: outcome.apiCode ?? null,
+            responseFormat: outcome.responseFormat || null,
+            updatedAt: Date.now(),
+        };
+        GM_setValue(recordKey, nextRecord);
+        let refreshFailed = false;
+        if (outcome.shouldRefresh) {
+            try {
+                await loadMusicianTasks(context, expectedId);
+            } catch (error) {
+                if (context.epoch !== musicianTaskEpoch || context.signal.aborted || !canUseMusicianTasks()) throw error;
+                refreshFailed = true;
+            }
+        }
+        updateMusicianTaskAccess();
+        const baseMessage = musicianVipClaimStatusText(nextRecord);
+        const suffix = refreshFailed ? '（刷新任务状态失败，请手动刷新核对。）'
+            : outcome.shouldRefresh ? ' 已刷新最新任务状态。' : '';
+        setMusicianTaskStatus(`${baseMessage}${suffix}`);
+        return { handled: true, record: nextRecord };
+    }
+
+    async function maybeAutoClaimMusicianVip(context, snapshot) {
+        if (!musicianVipAutoClaimEnabled() || !musicianVipClaimEligible(snapshot)) return { handled: false };
+        if (!musicianVipClaimCycle(snapshot)) {
+            setMusicianTaskStatus('平台未返回本期黑胶任务标识，已跳过自动申领；可手动点击“申领黑胶”。');
+            return { handled: true };
+        }
+        const existing = GM_getValue(musicianVipClaimRecordKey(context, snapshot.account.id), null);
+        if (musicianVipClaimBlockReason(existing, musicianVipClaimCycle(snapshot))) return { handled: false };
+        if (!navigator.locks?.request) {
+            setMusicianTaskStatus('当前浏览器缺少跨标签锁，已跳过自动申领黑胶会员。');
+            return { handled: true };
+        }
+        return navigator.locks.request(MUSICIAN_VIP_CLAIM_LOCK, { ifAvailable: true }, async (lock) => {
+            if (!lock) {
+                setMusicianTaskStatus('其他标签页正在处理黑胶会员申领，本页已跳过自动申领。');
+                return { handled: true };
+            }
+            return executeMusicianVipClaim(context, snapshot, { manual: false });
+        });
+    }
+
+    async function resolveMusicianVipClaim(context) {
+        if (!musicianTaskSnapshot) throw new Error('请先读取任务。');
+        const account = await readMusicianAccount(context, musicianTaskSnapshot.account.id);
+        const key = musicianVipClaimRecordKey(context, account.id);
+        const record = GM_getValue(key, null);
+        const cycle = musicianVipClaimCycle(musicianTaskSnapshot);
+        if (!musicianVipClaimSameCycle(record, cycle)
+            || !['pending', 'uncertain', 'account-abnormal', 'not-musician', 'not-satisfied', 'not-logged-in'].includes(record?.state)) {
+            throw new Error('没有待核对或锁定的黑胶会员申领记录。');
+        }
+        if (!window.confirm(`请先到网易云音乐「音乐人黑胶会员」页面核对「${account.nickname}」的领取状态。\n确认未领取且需要解除本周期锁定吗？解除后不会自动重试；如需重试，请手动点击“申领黑胶”。`)) return;
+        assertMusicianTaskContext(context);
+        GM_setValue(key, { ...record, state: 'manually-cleared', clearedAt: Date.now() });
+        setMusicianTaskStatus('已按你的核查解除黑胶申领锁定，没有自动重试。');
+    }
+
+    async function readMusicianAccount(context, expectedId = '') {
+        const result = await musicianRequest(context, '/api/nuser/account/get');
+        const accountId = String(result.account?.id || result.profile?.userId || '');
+        if (!/^\d+$/.test(accountId)) {
+            resetMusicianTasks();
+            setMusicianTaskStatus('请先在当前网页登录网易云音乐。');
+            throw new Error('请先在当前网页登录网易云音乐。');
+        }
+        if (expectedId && accountId !== expectedId) {
+            resetMusicianTasks();
+            setMusicianTaskStatus('网易云账号已切换，请重新读取任务并确认发布内容。');
+            throw new Error('网易云账号已切换，请重新读取任务并确认发布内容。');
+        }
+        return { id: accountId, nickname: String(result.profile?.nickname || accountId) };
+    }
+
+    function normalizeMusicianTasks(info) {
+        const result = [];
+        const visit = (task, depth) => {
+            if (!task || typeof task !== 'object' || depth > 5 || result.length >= 100) return;
+            const children = Array.isArray(task.children) ? task.children : [];
+            if (children.length) { children.forEach((child) => visit(child, depth + 1)); return; }
+            if (!task.missionCode) return;
+            const number = (value) => value !== null && value !== '' && value !== undefined && Number.isFinite(Number(value)) ? Number(value) : null;
+            result.push({
+                code: String(task.missionCode), name: String(task.name || task.missionCode),
+                progress: number(task.progressRate), target: number(task.totalCompleteNum),
+                text: String(task.taskProgressText || task.desc || ''),
+                done: number(task.missionStatus) === 100,
+            });
+        };
+        visit(info?.furtherTask, 0);
+        return result;
+    }
+
+    async function loadMusicianTasks(context, expectedId = '') {
+        const account = await readMusicianAccount(context, expectedId);
+        if (musicianTaskSnapshot && musicianTaskSnapshot.account.id !== account.id) {
+            resetMusicianTasks();
+            setMusicianTaskStatus('网易云账号已切换，已清空旧账号内容，请再次读取。');
+            throw new Error('网易云账号已切换，已清空旧账号内容，请再次读取。');
+        }
+        const response = await musicianRequest(context, '/api/nmusician/workbench/special/right/vip/info', { e_r: 'false' });
+        const info = response.data;
+        if (!info || typeof info.isMusician !== 'boolean') throw new Error('任务数据结构不符合预期，不能判断是否达标。');
+        await readMusicianAccount(context, account.id);
+        musicianTaskSnapshot = {
+            account, info, tasks: normalizeMusicianTasks(info), refreshedAt: Date.now(),
+            cycle: String(info.furtherVipGetTime || info.furtherTaskStartTime || ''),
+        };
+        renderMusicianTasks();
+        return musicianTaskSnapshot;
+    }
+
+    function renderMusicianTasks() {
+        if (!musicianTaskSnapshot) return;
+        const { account, info, tasks, refreshedAt } = musicianTaskSnapshot;
+        const date = (value) => {
+            const timestamp = Number(value);
+            if (!Number.isFinite(timestamp) || timestamp <= 0) return '未提供';
+            const parsed = new Date(timestamp < 100000000000 ? timestamp * 1000 : timestamp);
+            return Number.isNaN(parsed.getTime()) ? '未知' : parsed.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
+        };
+        const allDone = tasks.length > 0 && tasks.every((task) => task.done);
+        const state = !info.isMusician ? { text: '非音乐人', className: 'warn' }
+            : info.canOpen === true ? { text: '可领取', className: 'ok' }
+            : allDone ? { text: '已达标', className: 'ok' }
+            : { text: '进行中', className: '' };
+        const stateElement = document.getElementById('musician-task-state');
+        if (stateElement) {
+            stateElement.textContent = state.text;
+            stateElement.className = `musician-state ${state.className}`.trim();
+        }
+        const summary = document.getElementById('musician-task-summary');
+        if (summary) summary.textContent = `${account.nickname} · UID ${account.id}`;
+        const list = document.getElementById('musician-task-list');
+        if (list) list.innerHTML = tasks.length ? tasks.map((task) => {
+            const percentTask = /_v2$/i.test(task.code) && task.target === 100;
+            const progressText = task.done ? '已完成' : task.progress == null ? '待确认'
+                : percentTask ? `${task.progress}%`
+                : task.target == null ? String(task.progress) : `${task.progress} / ${task.target}`;
+            const percent = task.done ? 100
+                : task.progress != null && task.target > 0 ? Math.min(100, Math.round(task.progress / task.target * 100)) : 0;
+            return `<div class="musician-task-item ${task.done ? 'done' : ''}">
+                <div class="musician-task-row"><span class="musician-task-name">${escapeHtml(task.name)}</span><span class="musician-task-value">${escapeHtml(progressText)}</span></div>
+                <div class="musician-task-bar"><span style="width:${percent}%"></span></div>
+                <div class="musician-task-note">${escapeHtml(task.done ? '平台已确认完成' : task.text || '平台未提供更详细的完成状态')}</div>
+            </div>`;
+        }).join('') : '<div class="musician-task-item"><div class="musician-task-note">平台没有返回进阶任务，不代表已经达标。</div></div>';
+        const meta = document.getElementById('musician-task-meta');
+        if (meta) meta.innerHTML = `
+            <span><strong>领取开放：</strong>${escapeHtml(date(info.furtherVipGetTime))}</span>
+            <span><strong>近 30 天历史播放：</strong>${escapeHtml(String(info.recentPlayCount30 ?? '未提供'))}（不等同本期有效播放）</span>
+            <span><strong>更新于：</strong>${escapeHtml(date(refreshedAt))}</span>
+        `;
+    }
+
+    function musicianNoteRecordKey(context, accountId) {
+        return `musicHelperMusicianNote:v1:${context.helperId}:${accountId}`;
+    }
+
+    function validateMusicianNoteDraft(draft) {
+        if (!draft.title || draft.title.length > 80 || !draft.body || draft.body.length > 2000) throw new Error('请填写标题（1–80 字）和正文（1–2000 字）。');
+        if (!draft.file || !['image/jpeg', 'image/png', 'image/webp'].includes(draft.file.type)
+            || draft.file.size <= 0 || draft.file.size > 5 * 1024 * 1024) throw new Error('请选择 JPG、PNG 或 WebP 图片，大小不超过 5 MB。');
+    }
+
+    function musicianNoteFailureState(error) {
+        return error?.securityBlocked ? 'security-blocked' : error?.apiRejected ? 'rejected' : 'uncertain';
+    }
+
+    function musicianNoteAutoDeleteEnabled() {
+        return GM_getValue(MUSICIAN_NOTE_AUTO_DELETE_KEY, false) === true;
+    }
+
+    function musicianNotebookProgress(snapshot, code = 'mission_code_musician_notebook_publish') {
+        return snapshot?.tasks?.find((task) => task.code === code) || null;
+    }
+
+    function stopMusicianNoteProgressCheck() {
+        if (musicianNoteProgressTimer !== null) {
+            clearTimeout(musicianNoteProgressTimer);
+            musicianNoteProgressTimer = null;
+        }
+        musicianNoteProgressBusy = false;
+    }
+
+    function scheduleMusicianNoteProgressCheck(delay = MUSICIAN_NOTE_PROGRESS_DELAY_MS) {
+        stopMusicianNoteProgressCheck();
+        musicianNoteProgressTimer = setTimeout(() => {
+            musicianNoteProgressTimer = null;
+            void runMusicianNoteProgressCheck();
+        }, delay);
+    }
+
+    function rearmLegacyMusicianNoteDelete(key, record) {
+        if (record?.state !== 'published' || record.autoDelete !== true
+            || !['delete-failed', 'delete-uncertain'].includes(record.deleteState)
+            || ['xeapi', 'xeapi-retry'].includes(record.deletePath)
+            || !/^[1-9]\d*$/.test(String(record.eventId || ''))) return record;
+        const next = { ...record, deleteState: undefined, deleteCode: undefined,
+            deleteHttpStatus: undefined, deletePath: 'xeapi-retry',
+            deleteVersion: CURRENT_VERSION, nextAt: Date.now() };
+        GM_setValue(key, next);
+        return next;
+    }
+
+    function resumeMusicianNoteProgressCheck() {
+        if (musicianNoteProgressTimer !== null || musicianNoteProgressBusy) return;
+        if (!canUseMusicianTasks() || !musicianNoteAutoDeleteEnabled()) return;
+        const helperId = currentHelperUserId();
+        if (!helperId) return;
+        let nextAt = null;
+        for (const key of GM_listValues?.() || []) {
+            if (!key.startsWith(`musicHelperMusicianNote:v1:${helperId}:`)) continue;
+            const record = rearmLegacyMusicianNoteDelete(key, GM_getValue(key, null));
+            if (record?.state !== 'published' || record.autoDelete !== true || record.deleteState) continue;
+            const due = Number(record.nextAt);
+            if (!Number.isFinite(due) || due <= 0) continue;
+            if (nextAt === null || due < nextAt) nextAt = due;
+        }
+        if (nextAt === null) return;
+        scheduleMusicianNoteProgressCheck(Math.max(0, nextAt - Date.now()));
+    }
+
+    function musicianNoteProgressDue(record) {
+        if (!/^\d+$/.test(String(record?.nextAt || ''))) return false;
+        return Date.now() >= Number(record.nextAt);
+    }
+
+    function musicianNoteProgressStatus(record) {
+        if (record?.state !== 'published') return '';
+        if (!musicianNoteAutoDeleteEnabled()) return '已开启不删除；不会回查或删除这篇笔记。';
+        const detail = record.deleteCode ? `（code ${record.deleteCode}）`
+            : record.deleteHttpStatus ? `（HTTP ${record.deleteHttpStatus}）` : '';
+        const stage = record.deleteStage ? `（阶段：${({
+            cookie: '读取登录凭证', key: '构建 XEAPI 请求',
+            request: '发送 XEAPI 请求', decode: '解析 XEAPI 响应',
+        })[record.deleteStage] || record.deleteStage}）` : '';
+        if (record.deleteState === 'deleted') return '任务进度已增加，这篇笔记已自动删除。';
+        if (record.deleteState === 'delete-failed') return `任务进度已增加，但删除被网易云拒绝${detail}；未自动重试，请手动核查。`;
+        if (record.deleteState === 'delete-uncertain') return `任务进度已增加，但删除结果无法确认${detail}${stage}；未自动重试，请手动核查。`;
+        if (record.deleteState === 'progress-unchanged') return '已回查 5 次，仍未确认图文任务天数增加；没有删除这篇笔记。';
+        if (record.deleteState === 'progress-uncertain') return '回查任务进度失败或结果不明；没有删除这篇笔记，也未继续重试。';
+        if (record.deleteState === 'cycle-changed') return '任务周期已变化，没有删除上一周期发布的笔记。';
+        if (record.deleteState === 'delete-pending') return '上次删除请求未收到明确响应；未自动重试，可在「调试与异常处理」中测试删除本篇记录笔记或手动核查。';
+        if (!musicianNoteProgressDue(record)) return '发布成功；5 分钟后回查任务进度，只有计数增加才删除这篇笔记。';
+        return '任务进度尚未增加，稍后继续回查。';
+    }
+
+    function musicianNoteBlockReason(record) {
+        if (record?.state === 'security-blocked' && record?.noteVersion === CURRENT_VERSION) return '网易云拒绝本次发布：安全验证分享异常（code 250）。脚本不会重试，也不能通过「已核查未发布」解除。仍需发布时，请使用网易云官方编辑器并完成页面要求的验证。';
+        if (record?.state === 'pending' || record?.state === 'uncertain') return '上次发布结果待核对。请先在网易云动态页确认，不能直接重发。';
+        if (record?.state === 'published' && record.day === currentBeijingDateKey()) {
+            const deleteNote = musicianNoteProgressStatus(record);
+            return `今天已发布一篇，本脚本不在同一天重复发布。${deleteNote ? `\n${deleteNote}` : ''}`;
+        }
+        return '';
+    }
+
+    function deferMusicianNoteProgressRecord(key, record, terminalState) {
+        const attempts = Number(record?.progressAttempts || 0) + 1;
+        if (attempts >= MUSICIAN_NOTE_PROGRESS_MAX_ATTEMPTS) {
+            GM_setValue(key, { ...record, progressAttempts: attempts, deleteState: terminalState });
+            return;
+        }
+        GM_setValue(key, { ...record, progressAttempts: attempts,
+            nextAt: Date.now() + MUSICIAN_NOTE_PROGRESS_INTERVAL_MS });
+    }
+
+    async function runMusicianNoteProgressCheck() {
+        if (musicianNoteProgressBusy) return;
+        const helperId = currentHelperUserId();
+        if (!canUseMusicianTasks() || !helperId) return;
+        if (!musicianNoteAutoDeleteEnabled()) return;
+        const scopedRecords = [];
+        for (const key of GM_listValues?.() || []) {
+            if (!key.startsWith('musicHelperMusicianNote:v1:')) continue;
+            const value = rearmLegacyMusicianNoteDelete(key, GM_getValue(key, null));
+            if (value?.state !== 'published' || value.autoDelete !== true || value.deleteState) continue;
+            if (key.startsWith(`musicHelperMusicianNote:v1:${helperId}:`)) scopedRecords.push({ key, value });
+        }
+        if (!scopedRecords.length) return;
+        musicianNoteProgressBusy = true;
+        const context = { epoch: musicianTaskEpoch, token: GM_getValue(TOKEN_KEY, ''),
+            helperId, signal: new AbortController().signal };
+        try {
+            await verifyMusicianHelper(context);
+            for (const { key, value } of scopedRecords) {
+                let enteredDelete = false;
+                let progressAfter = null;
+                try {
+                    assertMusicianTaskContext(context);
+                    if (!musicianNoteAutoDeleteEnabled()) break;
+                    if (!musicianNoteProgressDue(value)) continue;
+                    const snapshot = await loadMusicianTasks(context, value.accountId);
+                    if (String(snapshot.cycle || '') !== String(value.cycle || '')) {
+                        GM_setValue(key, { ...value, deleteState: 'cycle-changed' });
+                        continue;
+                    }
+                    const task = musicianNotebookProgress(snapshot);
+                    const before = Number(value.progress);
+                    const after = Number(task?.progress);
+                    if (!Number.isFinite(before) || !Number.isFinite(after) || after <= before) {
+                        deferMusicianNoteProgressRecord(key, value, 'progress-unchanged');
+                        continue;
+                    }
+                    enteredDelete = true;
+                    progressAfter = after;
+                    GM_setValue(key, { ...value, deleteState: 'delete-pending', deletePath: 'xeapi',
+                        deleteVersion: CURRENT_VERSION, progressAfter: after });
+                    const outcome = await deleteMusicianNote(context, value.eventId);
+                    GM_setValue(key, { ...value, progressAfter: after,
+                        deletePath: 'xeapi',
+                        deleteVersion: CURRENT_VERSION,
+                        deleteState: outcome.status === 'success' ? 'deleted'
+                            : outcome.status === 'failed' ? 'delete-failed' : 'delete-uncertain',
+                        deleteCode: outcome.code, deleteHttpStatus: outcome.httpStatus,
+                        deleteStage: outcome.stage || null });
+                } catch (error) {
+                    if (context.epoch !== musicianTaskEpoch || context.signal.aborted) return;
+                    if (enteredDelete) {
+                        GM_setValue(key, { ...value, progressAfter, deletePath: 'xeapi',
+                            deleteVersion: CURRENT_VERSION, deleteState: 'delete-uncertain',
+                            deleteCode: null, deleteHttpStatus: null, deleteStage: 'request' });
+                        continue;
+                    }
+                    deferMusicianNoteProgressRecord(key, GM_getValue(key, value), 'progress-uncertain');
+                }
+            }
+        } catch (error) {
+            if (context.epoch === musicianTaskEpoch && !context.signal.aborted && canUseMusicianTasks()) {
+                for (const { key, value } of scopedRecords) {
+                    deferMusicianNoteProgressRecord(key, GM_getValue(key, value), 'progress-uncertain');
+                }
+            }
+        } finally {
+            musicianNoteProgressBusy = false;
+            updateMusicianTaskAccess();
+        }
+    }
+
+    function musicianMd5(bytes) {
+        const shifts = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+        const padded = new Uint8Array(Math.ceil((bytes.length + 9) / 64) * 64);
+        padded.set(bytes);
+        padded[bytes.length] = 128;
+        const view = new DataView(padded.buffer);
+        view.setUint32(padded.length - 8, bytes.length * 8 >>> 0, true);
+        view.setUint32(padded.length - 4, Math.floor(bytes.length * 8 / 4294967296), true);
+        const state = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476];
+        for (let offset = 0; offset < padded.length; offset += 64) {
+            let [first, second, third, fourth] = state;
+            for (let step = 0; step < 64; step += 1) {
+                const round = Math.floor(step / 16);
+                const mixed = round === 0 ? (second & third) | (~second & fourth)
+                    : round === 1 ? (fourth & second) | (~fourth & third)
+                    : round === 2 ? second ^ third ^ fourth : third ^ (second | ~fourth);
+                const wordIndex = round === 0 ? step : round === 1 ? (5 * step + 1) % 16 : round === 2 ? (3 * step + 5) % 16 : 7 * step % 16;
+                const constant = Math.floor(Math.abs(Math.sin(step + 1)) * 4294967296);
+                const sum = (first + mixed + constant + view.getUint32(offset + wordIndex * 4, true)) >>> 0;
+                const shift = shifts[round * 4 + step % 4];
+                [first, second, third, fourth] = [fourth, (second + ((sum << shift) | (sum >>> (32 - shift)))) >>> 0, second, third];
+            }
+            [first, second, third, fourth].forEach((value, index) => { state[index] = (state[index] + value) >>> 0; });
+        }
+        return state.map((value) => Array.from({ length: 4 }, (_, index) => ((value >>> (index * 8)) & 255).toString(16).padStart(2, '0')).join('')).join('');
+    }
+
+    function musicianAesTables() {
+        if (musicianAesTables.cache) return musicianAesTables.cache;
+        const multiply = (a, b) => {
+            let result = 0;
+            for (let i = 0; i < 8; i += 1) {
+                if (b & 1) result ^= a;
+                const high = a & 128;
+                a = (a << 1) & 255;
+                if (high) a ^= 27;
+                b >>= 1;
+            }
+            return result;
+        };
+        const power = (value, exponent) => {
+            let result = 1;
+            while (exponent) {
+                if (exponent & 1) result = multiply(result, value);
+                value = multiply(value, value);
+                exponent >>= 1;
+            }
+            return result;
+        };
+        const sbox = new Uint8Array(256);
+        const inverse = new Uint8Array(256);
+        for (let value = 0; value < 256; value += 1) {
+            const inverseValue = value ? power(value, 254) : 0;
+            const transformed = inverseValue ^ (inverseValue << 1 | inverseValue >>> 7)
+                ^ (inverseValue << 2 | inverseValue >>> 6) ^ (inverseValue << 3 | inverseValue >>> 5)
+                ^ (inverseValue << 4 | inverseValue >>> 4) ^ 0x63;
+            sbox[value] = transformed & 255;
+            inverse[sbox[value]] = value;
+        }
+        musicianAesTables.cache = { sbox, inverse, multiply };
+        return musicianAesTables.cache;
+    }
+
+    function musicianAesExpandKey(key) {
+        const { sbox } = musicianAesTables();
+        const words = key.length / 4;
+        if (![4, 6, 8].includes(words)) throw new Error('AES 密钥长度无效。');
+        const rounds = words + 6;
+        const expanded = new Uint8Array(16 * (rounds + 1));
+        expanded.set(key);
+        let rcon = 1;
+        for (let offset = key.length; offset < expanded.length; offset += 4) {
+            const previous = expanded.subarray(offset - 4, offset);
+            if (offset % key.length === 0) {
+                const rotated = new Uint8Array([previous[1], previous[2], previous[3], previous[0]])
+                    .map((value) => sbox[value]);
+                rotated[0] ^= rcon;
+                rcon = musicianAesTables().multiply(rcon, 2);
+                expanded.set(rotated, offset);
+            } else if (words > 6 && offset % key.length === 16) {
+                expanded.set(previous.map((value) => sbox[value]), offset);
+            } else {
+                expanded.set(previous, offset);
+            }
+            for (let index = 0; index < 4; index += 1) {
+                expanded[offset + index] ^= expanded[offset - key.length + index];
+            }
+        }
+        return expanded;
+    }
+
+    function musicianAesAddRoundKey(state, roundKey, offset) {
+        for (let index = 0; index < 16; index += 1) state[index] ^= roundKey[offset + index];
+    }
+
+    function musicianAesSubBytes(state, inverse = false) {
+        const table = musicianAesTables()[inverse ? 'inverse' : 'sbox'];
+        for (let index = 0; index < 16; index += 1) state[index] = table[state[index]];
+    }
+
+    function musicianAesShiftRows(state, inverse = false) {
+        const copy = state.slice();
+        for (let row = 0; row < 4; row += 1) {
+            for (let column = 0; column < 4; column += 1) {
+                const from = (column + (inverse ? -row : row) + 4) % 4;
+                state[row + (column * 4)] = copy[row + (from * 4)];
+            }
+        }
+    }
+
+    function musicianAesMixColumns(state, inverse = false) {
+        const { multiply } = musicianAesTables();
+        for (let column = 0; column < 4; column += 1) {
+            const offset = column * 4;
+            const a = state.slice(offset, offset + 4);
+            if (inverse) {
+                state[offset] = multiply(a[0], 14) ^ multiply(a[1], 11) ^ multiply(a[2], 13) ^ multiply(a[3], 9);
+                state[offset + 1] = multiply(a[0], 9) ^ multiply(a[1], 14) ^ multiply(a[2], 11) ^ multiply(a[3], 13);
+                state[offset + 2] = multiply(a[0], 13) ^ multiply(a[1], 9) ^ multiply(a[2], 14) ^ multiply(a[3], 11);
+                state[offset + 3] = multiply(a[0], 11) ^ multiply(a[1], 13) ^ multiply(a[2], 9) ^ multiply(a[3], 14);
+            } else {
+                state[offset] = multiply(a[0], 2) ^ multiply(a[1], 3) ^ a[2] ^ a[3];
+                state[offset + 1] = a[0] ^ multiply(a[1], 2) ^ multiply(a[2], 3) ^ a[3];
+                state[offset + 2] = a[0] ^ a[1] ^ multiply(a[2], 2) ^ multiply(a[3], 3);
+                state[offset + 3] = multiply(a[0], 3) ^ a[1] ^ a[2] ^ multiply(a[3], 2);
+            }
+        }
+    }
+
+    function musicianAesEncryptBlock(state, roundKey) {
+        const rounds = roundKey.length / 16 - 1;
+        musicianAesAddRoundKey(state, roundKey, 0);
+        for (let round = 1; round <= rounds; round += 1) {
+            musicianAesSubBytes(state);
+            musicianAesShiftRows(state);
+            if (round < rounds) musicianAesMixColumns(state);
+            musicianAesAddRoundKey(state, roundKey, round * 16);
+        }
+        return state;
+    }
+
+    function musicianAesDecryptBlock(state, roundKey) {
+        const rounds = roundKey.length / 16 - 1;
+        musicianAesAddRoundKey(state, roundKey, rounds * 16);
+        for (let round = rounds - 1; round >= 0; round -= 1) {
+            musicianAesShiftRows(state, true);
+            musicianAesSubBytes(state, true);
+            musicianAesAddRoundKey(state, roundKey, round * 16);
+            if (round > 0) musicianAesMixColumns(state, true);
+        }
+        return state;
+    }
+
+    function musicianAesKey() {
+        const bytes = new TextEncoder().encode(MUSICIAN_EAPI_KEY);
+        if (bytes.length !== 16) throw new Error('删除接口所需的加密参数不可用。');
+        return musicianAesExpandKey(bytes);
+    }
+
+    function musicianAesEcbEncrypt(text) {
+        const bytes = new TextEncoder().encode(text);
+        const padding = 16 - (bytes.length % 16);
+        const padded = new Uint8Array(bytes.length + padding);
+        padded.set(bytes);
+        padded.fill(padding, bytes.length);
+        const roundKey = musicianAesKey();
+        const output = new Uint8Array(padded.length);
+        for (let offset = 0; offset < padded.length; offset += 16) {
+            output.set(musicianAesEncryptBlock(padded.slice(offset, offset + 16), roundKey), offset);
+        }
+        return Array.from(output, (value) => value.toString(16).padStart(2, '0')).join('').toUpperCase();
+    }
+
+    function musicianAesEcbDecryptBytes(hex) {
+        if (!/^[0-9a-f]+$/i.test(hex) || hex.length % 32 !== 0) throw new Error('删除接口返回了无法识别的加密数据。');
+        const bytes = new Uint8Array(hex.length / 2);
+        for (let index = 0; index < bytes.length; index += 1) {
+            bytes[index] = parseInt(hex.slice(index * 2, index * 2 + 2), 16);
+        }
+        const roundKey = musicianAesKey();
+        const output = new Uint8Array(bytes.length);
+        for (let offset = 0; offset < bytes.length; offset += 16) {
+            output.set(musicianAesDecryptBlock(bytes.slice(offset, offset + 16), roundKey), offset);
+        }
+        const padding = output[output.length - 1];
+        if (padding < 1 || padding > 16 || output.slice(output.length - padding).some((value) => value !== padding)) {
+            throw new Error('删除接口返回的加密数据无效。');
+        }
+        return output.slice(0, output.length - padding);
+    }
+
+    function musicianAesEcbDecrypt(hex) {
+        return new TextDecoder().decode(musicianAesEcbDecryptBytes(hex));
+    }
+
+    function ungzipEapiBytes(bytes) {
+        if (bytes[0] !== 0x1f || bytes[1] !== 0x8b || bytes[2] !== 0x08) return bytes;
+        const flags = bytes[3];
+        let offset = 10;
+        if (flags & 4) {
+            const length = bytes[offset] | (bytes[offset + 1] << 8);
+            offset += 2 + length;
+        }
+        if (flags & 8) { while (bytes[offset]) offset += 1; offset += 1; }
+        if (flags & 16) offset += 2;
+        if (flags & 2) offset += 2;
+        const bitReader = () => {
+            let position = offset;
+            let buffer = 0;
+            let bits = 0;
+            return (count) => {
+                while (bits < count) {
+                    buffer |= bytes[position++] << bits;
+                    bits += 8;
+                }
+                const value = buffer & ((1 << count) - 1);
+                buffer >>>= count;
+                bits -= count;
+                return value;
+            };
+        };
+        const read = bitReader();
+        const fixedLengths = [];
+        for (let index = 0; index < 288; index += 1) {
+            fixedLengths.push(index <= 143 ? 8 : index <= 255 ? 9 : index <= 279 ? 7 : 8);
+        }
+        const distanceLengths = new Array(32).fill(5);
+        const buildTable = (lengths) => {
+            const counts = new Array(16).fill(0);
+            for (const length of lengths) if (length) counts[length] += 1;
+            const offsets = new Array(16).fill(0);
+            for (let index = 1; index < 16; index += 1) {
+                offsets[index] = offsets[index - 1] + counts[index - 1];
+            }
+            const symbols = [];
+            for (let index = 0; index < lengths.length; index += 1) {
+                if (lengths[index]) symbols[offsets[lengths[index]]++] = index;
+            }
+            return { counts, offsets, symbols };
+        };
+        const fixedTree = buildTable(fixedLengths);
+        const distanceTree = buildTable(distanceLengths);
+        const decodeSymbol = (readBits, table) => {
+            let code = 0;
+            let first = 0;
+            let index = 0;
+            for (let length = 1; length <= 15; length += 1) {
+                code |= readBits(1);
+                const count = table.counts[length];
+                if (code - first < count) return table.symbols[index + code - first];
+                index += count;
+                first = (first + count) << 1;
+                code <<= 1;
+            }
+            throw new Error('删除接口返回的压缩数据无效。');
+        };
+        const lengthBase = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+        const lengthExtra = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+        const distanceBase = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+        const distanceExtra = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+        const output = [];
+        while (true) {
+            const finalBlock = read(1);
+            const type = read(2);
+            if (type === 0) {
+                read(32 - (offset % 8));
+                const length = bytes[offset++] | (bytes[offset++] << 8);
+                bytes[offset++] ; bytes[offset++] ;
+                for (let index = 0; index < length; index += 1) output.push(bytes[offset++]);
+            } else if (type === 1) {
+                while (true) {
+                    const symbol = decodeSymbol(read, fixedTree);
+                    if (symbol < 256) { output.push(symbol); continue; }
+                    if (symbol === 256) break;
+                    const lengthIndex = symbol - 257;
+                    const length = lengthBase[lengthIndex] + read(lengthExtra[lengthIndex]);
+                    const distanceSymbol = decodeSymbol(read, distanceTree);
+                    const distance = distanceBase[distanceSymbol] + read(distanceExtra[distanceSymbol]);
+                    for (let index = 0; index < length; index += 1) {
+                        output.push(output[output.length - distance]);
+                    }
+                }
+            } else {
+                throw new Error('删除接口返回的压缩格式不受支持。');
+            }
+            if (finalBlock) break;
+        }
+        return new Uint8Array(output);
+    }
+
+    function base64ToBytes(text) {
+        const normalized = String(text || '').replace(/[^A-Za-z0-9+/=_-]/g, '').replace(/-/g, '+').replace(/_/g, '/');
+        const clean = normalized.slice(0, normalized.indexOf('=') < 0 ? undefined : normalized.indexOf('='));
+        const output = new Uint8Array(Math.floor(clean.length * 3 / 4));
+        const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+        let position = 0;
+        let buffer = 0;
+        let bits = 0;
+        for (const character of clean) {
+            const value = alphabet.indexOf(character);
+            if (value < 0) continue;
+            buffer = (buffer << 6) | value;
+            bits += 6;
+            if (bits >= 8) {
+                bits -= 8;
+                output[position++] = (buffer >>> bits) & 255;
+            }
+        }
+        return output.subarray(0, position);
+    }
+
+    function bytesToBase64(bytes) {
+        const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+        let output = '';
+        for (let index = 0; index < bytes.length; index += 3) {
+            const first = bytes[index];
+            const second = bytes[index + 1];
+            const third = bytes[index + 2];
+            output += alphabet[first >>> 2];
+            output += alphabet[((first & 3) << 4) | ((second ?? 0) >>> 4)];
+            output += second === undefined ? '=' : alphabet[((second & 15) << 2) | ((third ?? 0) >>> 6)];
+            output += third === undefined ? '=' : alphabet[third & 63];
+        }
+        return output;
+    }
+
+    function bytesToBase64Url(bytes) {
+        return bytesToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+
+    function musicalBytesConcat(...parts) {
+        const length = parts.reduce((total, part) => total + part.length, 0);
+        const output = new Uint8Array(length);
+        let offset = 0;
+        for (const part of parts) {
+            for (let index = 0; index < part.length; index += 1) {
+                output[offset + index] = part[index];
+            }
+            offset += part.length;
+        }
+        return output;
+    }
+
+    function musicianAesEcbEncryptWithKey(keyBytes, plaintext) {
+        const blockSize = 16;
+        const bytes = typeof plaintext === 'string' ? new TextEncoder().encode(plaintext) : plaintext;
+        const padding = blockSize - (bytes.length % blockSize);
+        const padded = new Uint8Array(bytes.length + padding);
+        padded.set(bytes);
+        padded.fill(padding, bytes.length);
+        const roundKey = musicianAesExpandKey(keyBytes);
+        const output = new Uint8Array(padded.length);
+        for (let offset = 0; offset < padded.length; offset += blockSize) {
+            output.set(musicianAesEncryptBlock(padded.slice(offset, offset + blockSize), roundKey), offset);
+        }
+        return output;
+    }
+
+    function musicianAesEcbDecryptWithKey(keyBytes, ciphertext) {
+        if (!ciphertext?.length || ciphertext.length % 16 !== 0) throw new Error('AES 密文长度无效。');
+        const roundKey = musicianAesExpandKey(keyBytes);
+        const output = new Uint8Array(ciphertext.length);
+        for (let offset = 0; offset < ciphertext.length; offset += 16) {
+            output.set(musicianAesDecryptBlock(ciphertext.slice(offset, offset + 16), roundKey), offset);
+        }
+        const padding = output[output.length - 1];
+        if (padding < 1 || padding > 16 || output.slice(output.length - padding).some((value) => value !== padding)) {
+            throw new Error('AES 填充无效。');
+        }
+        return output.slice(0, output.length - padding);
+    }
+
+    function musicianAesEcbDecryptBase64(text) {
+        const bytes = base64ToBytes(text);
+        return musicianAesEcbDecryptWithKey(new TextEncoder().encode(MUSICIAN_EAPI_KEY), bytes);
+    }
+
+    function musicianDecodeEapiResponse(bytes) {
+        if (!bytes || !bytes.length) throw new Error('删除接口返回了空响应。');
+        const text = new TextDecoder().decode(bytes).trim();
+        if (text.startsWith('{')) return JSON.parse(text);
+        if (!/^[0-9a-f]+$/i.test(text) && !/^[A-Za-z0-9+/]+={0,2}$/.test(text)) {
+            throw new Error('删除接口返回了无法识别的响应。');
+        }
+        if (/^[0-9a-f]+$/i.test(text)) {
+            const cipherText = text.length % 2 ? `0${text}` : text;
+            const hex = Array.from(musicianAesEcbDecryptBytes(cipherText),
+                (value) => value.toString(16).padStart(2, '0')).join('');
+            return JSON.parse(musicianAesEcbDecrypt(hex));
+        }
+        const plain = musicianAesEcbDecryptBase64(text);
+        return JSON.parse(new TextDecoder().decode(ungzipEapiBytes(plain)));
+    }
+
+    function musicianHexToBytes(value) {
+        const hex = String(value || '');
+        if (!/^[0-9a-f]+$/i.test(hex) || hex.length % 2 !== 0) throw new Error('密钥格式无效。');
+        const output = new Uint8Array(hex.length / 2);
+        for (let index = 0; index < output.length; index += 1) {
+            output[index] = parseInt(hex.slice(index * 2, index * 2 + 2), 16);
+        }
+        return output;
+    }
+
+    function musicianRandomBytes(length) {
+        const output = new Uint8Array(length);
+        crypto.getRandomValues(output);
+        return output;
+    }
+
+    function musicianXeapiDevice() {
+        if (!musicianXeapiDeviceId) {
+            let stored = '';
+            try { stored = String(GM_getValue(MUSICIAN_XEAPI_DEVICE_KEY, '') || ''); } catch {}
+            if (!/^[0-9a-f]{32}$/i.test(stored)) {
+                stored = Array.from(musicianRandomBytes(16),
+                    (value) => value.toString(16).padStart(2, '0')).join('');
+                try { GM_setValue(MUSICIAN_XEAPI_DEVICE_KEY, stored); } catch {}
+            }
+            musicianXeapiDeviceId = stored.toLowerCase();
+        }
+        return musicianXeapiDeviceId;
+    }
+
+    async function musicianHmacSha256(keyBytes, dataBytes) {
+        const key = await crypto.subtle.importKey('raw', keyBytes,
+            { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+        return new Uint8Array(await crypto.subtle.sign('HMAC', key, dataBytes));
+    }
+
+    function musicianGmRequest(options) {
+        return new Promise((resolve, reject) => {
+            if (typeof GM_xmlhttpRequest !== 'function') {
+                reject(new Error('当前脚本缺少跨域请求能力。'));
+                return;
+            }
+            const expectedOrigin = new URL(options.url).origin;
+            const deadlineMs = options.timeout || 20000;
+            let settled = false;
+            let handle = null;
+            let timer = null;
+            const finish = (error, value) => {
+                if (settled) return;
+                settled = true;
+                if (timer) clearTimeout(timer);
+                options.signal?.removeEventListener?.('abort', abort);
+                if (error) reject(error); else resolve(value);
+            };
+            const abort = () => {
+                try { handle?.abort(); } catch {}
+                finish(new Error('网络请求已取消。'));
+            };
+            const timeout = () => {
+                try { handle?.abort(); } catch {}
+                finish(new Error('网络请求超时。'));
+            };
+            if (options.signal?.aborted) {
+                finish(new Error('网络请求已取消。'));
+                return;
+            }
+            options.signal?.addEventListener?.('abort', abort, { once: true });
+            timer = setTimeout(timeout, deadlineMs);
+            try {
+                const { signal: _signal, redirect: _redirect, ...requestOptions } = options;
+                handle = GM_xmlhttpRequest({
+                    ...requestOptions,
+                    timeout: deadlineMs,
+                    onload: (response) => {
+                        try {
+                            if (response?.finalUrl && new URL(response.finalUrl).origin !== expectedOrigin) {
+                                finish(new Error('网络请求被重定向。'));
+                                return;
+                            }
+                            finish(null, response);
+                        } catch {
+                            finish(new Error('网络响应地址无效。'));
+                        }
+                    },
+                    onerror: () => finish(new Error('网络请求失败。')),
+                    ontimeout: timeout,
+                    onabort: () => finish(new Error('网络请求已取消。')),
+                });
+            } catch {
+                finish(new Error('网络请求未能发起。'));
+            }
+        });
+    }
+
+    function musicianXeapiIdentityHeaders(musicU, deviceId, buildver) {
+        return {
+            'Accept': '*/*',
+            'Accept-language': 'zh-CN,zh-Hans;q=0.9',
+            'Content-Type': 'application/x-www-form-urlencoded;charset=utf-8',
+            'User-Agent': MUSICIAN_XEAPI_USER_AGENT,
+            'X-Client-Enc-State': 'ENCRYPTED',
+            'x-aeapi': 'true',
+            'X-MAM-CustomMark': 'cronet',
+            'x-os': MUSICIAN_XEAPI_OS,
+            'x-osver': MUSICIAN_XEAPI_OS_VERSION,
+            'x-appver': MUSICIAN_XEAPI_APP_VERSION,
+            'x-buildver': buildver,
+            'x-deviceid': deviceId,
+            'x-sdeviceid': deviceId,
+            'x-machineid': MUSICIAN_XEAPI_MODEL,
+            'Referer': 'https://music.163.com',
+        };
+    }
+
+    function musicianXeapiIdentityCookie(musicU, deviceId, buildver) {
+        const cookies = [
+            `os=${MUSICIAN_XEAPI_OS}`, `osver=${MUSICIAN_XEAPI_OS_VERSION}`,
+            `appver=${MUSICIAN_XEAPI_APP_VERSION}`, `buildver=${buildver}`,
+            `deviceId=${deviceId}`, `sDeviceId=${deviceId}`,
+            `mobilename=${MUSICIAN_XEAPI_MODEL}`, `versioncode=${MUSICIAN_XEAPI_VERSION_CODE}`,
+            '__remember_me=true',
+        ];
+        if (musicU) {
+            cookies.unshift(`MUSIC_U=${encodeURIComponent(musicU)}`);
+            cookies.push(`MUSIC_R_U=${encodeURIComponent(musicU)}`);
+        }
+        return cookies.join('; ');
+    }
+
+    function musicianCookieValue(name) {
+        const pattern = new RegExp(`(?:^|;\\s*)${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}=([^;]*)`);
+        const direct = document.cookie.match(pattern);
+        if (direct) return Promise.resolve(decodeURIComponent(direct[1]));
+        if (typeof GM_cookie === 'undefined' || typeof GM_cookie.list !== 'function') return Promise.resolve('');
+        const queryOnce = (details) => new Promise((resolve) => {
+            let settled = false;
+            let timer = null;
+            const finish = (cookies) => {
+                if (settled) return;
+                settled = true;
+                if (timer) clearTimeout(timer);
+                const cookie = Array.isArray(cookies) ? cookies.find((item) => item?.name === name) : null;
+                resolve(cookie ? String(cookie.value || '') : '');
+            };
+            timer = setTimeout(() => finish(null), 2000);
+            try {
+                const result = GM_cookie.list(details, (cookies) => finish(cookies));
+                if (result?.then) result.then(finish).catch(() => finish(null));
+            } catch {
+                finish(null);
+            }
+        });
+        return queryOnce({ url: 'https://music.163.com/', name })
+            .then((value) => value || queryOnce({ name }));
+    }
+
+    async function musicianXeapiPublicKey(signal) {
+        if (musicianXeapiKeyCache && musicianXeapiKeyCache.nextUpdateTime > Date.now()) {
+            return musicianXeapiKeyCache;
+        }
+        const signKey = new TextEncoder().encode(MUSICIAN_XEAPI_SIGN_KEY);
+        const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+            (value) => String(value % 10)).join('');
+        const timestamp = String(Date.now());
+        const signature = bytesToBase64(await musicianHmacSha256(signKey,
+            new TextEncoder().encode(`${timestamp}${nonce}`)));
+        const deviceId = musicianXeapiDevice();
+        const body = new URLSearchParams({
+            appVersion: MUSICIAN_XEAPI_APP_VERSION,
+            currentKeyVersion: musicianXeapiKeyCache?.version || '', deviceId, nonce,
+            os: MUSICIAN_XEAPI_OS, requestType: 'active', signature,
+            t1: '', t2: '', timestamp, uid: '',
+        }).toString();
+        const buildver = String(Date.now()).slice(0, 10);
+        const response = await musicianGmRequest({
+            method: 'POST', url: MUSICIAN_XEAPI_KEY_URL, data: body, anonymous: true,
+            responseType: 'text', timeout: 12000, signal,
+            headers: {
+                ...musicianXeapiIdentityHeaders('', deviceId, buildver),
+                Accept: 'application/json',
+                Cookie: musicianXeapiIdentityCookie('', deviceId, buildver),
+            },
+        });
+        if (response.status !== 200) throw new Error('XEAPI 密钥请求失败。');
+        let reply;
+        try { reply = JSON.parse(response.responseText); } catch {
+            throw new Error('XEAPI 密钥响应无效。');
+        }
+        const data = reply?.data;
+        if (Number(reply?.code) !== 200 || Number(data?.code ?? 200) !== 200 || !data.encryptedData) {
+            throw new Error('XEAPI 密钥服务未返回可用密钥。');
+        }
+        const responseTimestamp = String(data.timestamp || '');
+        const expected = bytesToBase64(await musicianHmacSha256(signKey,
+            new TextEncoder().encode(`${responseTimestamp}${nonce}`)));
+        if (!responseTimestamp || expected !== data.signature) throw new Error('XEAPI 密钥签名校验失败。');
+        const encrypted = base64ToBytes(data.encryptedData);
+        let state;
+        try {
+            state = JSON.parse(new TextDecoder().decode(
+                musicianAesEcbDecryptWithKey(musicianHexToBytes(MUSICIAN_XEAPI_STATIC_KEY), encrypted)));
+        } catch {
+            throw new Error('XEAPI 密钥解密失败。');
+        }
+        const peer = base64ToBytes(state?.publicKey || '');
+        if (peer.length !== 32 || !state?.sk || !state?.version) throw new Error('XEAPI 公钥内容不完整。');
+        musicianXeapiKeyCache = { ...state, nextUpdateTime: Number(state.nextUpdateTime) || 0 };
+        return musicianXeapiKeyCache;
+    }
+
+    async function musicianXeapiS(publicKey, dynamicKey, state = musicianXeapiKeyCache) {
+        if (!state?.sk) throw new Error('XEAPI 会话信息不完整。');
+        const peer = await crypto.subtle.importKey('raw', base64ToBytes(publicKey),
+            { name: 'X25519' }, false, []);
+        const ephemeral = await crypto.subtle.generateKey({ name: 'X25519' }, true, ['deriveBits']);
+        const ephemeralRaw = new Uint8Array(await crypto.subtle.exportKey('raw', ephemeral.publicKey));
+        const shared = new Uint8Array(await crypto.subtle.deriveBits(
+            { name: 'X25519', public: peer }, ephemeral.privateKey, 256));
+        const prk = await musicianHmacSha256(new Uint8Array(32), shared);
+        const keyMaterial = await musicianHmacSha256(prk, musicalBytesConcat(ephemeralRaw, Uint8Array.of(1)));
+        const aesKey = await crypto.subtle.importKey('raw', keyMaterial.slice(0, 16),
+            { name: 'AES-GCM' }, false, ['encrypt']);
+        const iv = musicianRandomBytes(12);
+        const plaintext = new TextEncoder().encode(
+            `${bytesToBase64(dynamicKey)}|${MUSICIAN_XEAPI_OS}|${state.sk}`);
+        const encrypted = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aesKey, plaintext));
+        return musicalBytesConcat(ephemeralRaw, iv, encrypted);
+    }
+
+    function musicianXeapiFormValue(value) {
+        if (value === undefined || value === null) return null;
+        if (typeof value === 'boolean') return value ? 'true' : 'false';
+        if (typeof value === 'number' || typeof value === 'string') return String(value);
+        return JSON.stringify(value);
+    }
+
+    async function musicianXeapiBody(path, payload, options = {}) {
+        const state = await musicianXeapiPublicKey(options.signal);
+        const staticKey = musicianHexToBytes(MUSICIAN_XEAPI_STATIC_KEY);
+        const dynamicKey = musicianRandomBytes(16);
+        const entries = Object.entries(payload || {})
+            .map(([key, value]) => [key, musicianXeapiFormValue(value)])
+            .filter((entry) => entry[1] !== null && entry[0] !== 'e_r')
+            .sort(([first], [second]) => first.localeCompare(second));
+        const formBody = new URLSearchParams(entries).toString();
+        const existingQuery = String(path).includes('?') ? String(path).split('?').slice(1).join('?') : '';
+        const query = existingQuery ? `${existingQuery}&e_r=true` : 'e_r=true';
+        const envelope = { queryString: query };
+        if (formBody) envelope.content = formBody;
+        const inner = musicianAesEcbEncryptWithKey(staticKey,
+            new TextEncoder().encode(JSON.stringify(envelope)));
+        const random = musicianRandomBytes(16);
+        const masked = new Uint8Array(inner.length);
+        for (let index = 0; index < inner.length; index += 1) masked[index] = inner[index] ^ random[index & 15];
+        const rotation = masked.length ? (random[0] & 15) % masked.length : 0;
+        const middleBytes = musicalBytesConcat(masked.slice(rotation), masked.slice(0, rotation));
+        const middle = musicalBytesConcat(random, middleBytes);
+        const c = musicianAesEcbEncryptWithKey(dynamicKey, middle);
+        const s = await musicianXeapiS(state.publicKey, dynamicKey, state);
+        const r = musicianAesEcbEncryptWithKey(staticKey,
+            new TextEncoder().encode(`${state.version}|`));
+        return new URLSearchParams({
+            C: bytesToBase64Url(c), S: bytesToBase64(s), R: bytesToBase64(r),
+        }).toString();
+    }
+
+    async function musicianXeapiRequest(context, path, payload, options = {}) {
+        assertMusicianTaskContext(context);
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        context.signal.addEventListener('abort', abort, { once: true });
+        const timer = setTimeout(abort, options.timeout || 20000);
+        let stage = 'cookie';
+        let authMode = 'none';
+        try {
+            const musicU = await musicianCookieValue('MUSIC_U');
+            authMode = musicU ? 'gm-cookie' : 'browser-cookie';
+            const deviceId = musicianXeapiDevice();
+            stage = 'key';
+            const body = await musicianXeapiBody(path, payload, { ...options, signal: controller.signal });
+            assertMusicianTaskContext(context);
+            const buildver = String(Date.now()).slice(0, 10);
+            const headers = musicianXeapiIdentityHeaders(musicU, deviceId, buildver);
+            if (musicU) headers['x-music-u'] = musicU;
+            if (options.antiCheatToken) headers['X-antiCheatToken'] = options.antiCheatToken;
+            if (options.headers) Object.assign(headers, options.headers);
+            if (musicU || options.login === false) {
+                headers.Cookie = musicianXeapiIdentityCookie(musicU, deviceId, buildver);
+            }
+            stage = 'request';
+            const endpointPath = String(path).split('?')[0].replace(/^\/(?:xeapi|api)\//, '/').replace(/^(?!\/)/, '/');
+            const endpointBase = (musicU || options.login === false)
+                ? MUSICIAN_XEAPI_ENDPOINT : MUSICIAN_XEAPI_SAME_ORIGIN_ENDPOINT;
+            const response = await musicianGmRequest({
+                method: 'POST', url: `${endpointBase}${endpointPath}`, data: body,
+                anonymous: false, responseType: 'arraybuffer', timeout: options.timeout || 20000,
+                signal: controller.signal, headers,
+            });
+            assertMusicianTaskContext(context);
+            if (response.status !== 200) {
+                return { ok: false, status: response.status, stage, authMode,
+                    failed: response.status >= 300 && response.status < 500 };
+            }
+            stage = 'decode';
+            const decoded = await musicianXeapiDecode(new Uint8Array(response.response));
+            return { ok: true, status: response.status, authMode, payload: decoded };
+        } catch {
+            return { ok: false, status: null, stage, authMode, failed: false,
+                beforeRequest: stage === 'cookie' || stage === 'key' };
+        } finally {
+            clearTimeout(timer);
+            context.signal.removeEventListener('abort', abort);
+        }
+    }
+
+    async function musicianGunzip(bytes) {
+        if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes;
+        if (typeof DecompressionStream !== 'function') return null;
+        const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+        return new Uint8Array(await new Response(stream).arrayBuffer());
+    }
+
+    async function musicianXeapiDecode(bytes) {
+        const text = new TextDecoder().decode(bytes).trim();
+        if (text.startsWith('{')) return parseMusicianJson(text);
+        try {
+            const plain = musicianAesEcbDecryptWithKey(new TextEncoder().encode(MUSICIAN_EAPI_KEY), bytes);
+            const unzipped = await musicianGunzip(plain);
+            const decoded = new TextDecoder().decode(unzipped || plain).trim();
+            if (decoded.startsWith('{')) return parseMusicianJson(decoded);
+        } catch {}
+        if (/^[0-9a-f]+$/i.test(text) && text.length % 32 === 0) {
+            const cipher = new Uint8Array(text.length / 2);
+            for (let index = 0; index < cipher.length; index += 1) {
+                cipher[index] = parseInt(text.slice(index * 2, index * 2 + 2), 16);
+            }
+            const plain = musicianAesEcbDecryptWithKey(new TextEncoder().encode(MUSICIAN_EAPI_KEY), cipher);
+            const unzipped = await musicianGunzip(plain);
+            return parseMusicianJson(new TextDecoder().decode(unzipped || plain).trim());
+        }
+        if (/^[A-Za-z0-9+/]+={0,2}$/.test(text)) {
+            const plain = musicianAesEcbDecryptWithKey(new TextEncoder().encode(MUSICIAN_EAPI_KEY), base64ToBytes(text));
+            const unzipped = await musicianGunzip(plain);
+            return parseMusicianJson(new TextDecoder().decode(unzipped || plain).trim());
+        }
+        throw new Error('无法解析 XEAPI 响应。');
+    }
+
+    function musicianDeleteOutcome(payload, httpStatus = null) {
+        const code = /^\d{3}$/.test(String(payload?.code)) ? Number(payload.code) : null;
+        if (code === 200) return { status: 'success', httpStatus, code };
+        if (code !== null && code >= 300 && code < 500) {
+            return { status: 'failed', httpStatus, code,
+                message: String(payload?.message || payload?.msg || '') };
+        }
+        return { status: 'uncertain', httpStatus, code };
+    }
+
+    async function deleteMusicianNote(context, eventId) {
+        assertMusicianTaskContext(context);
+        if (!/^[1-9]\d*$/.test(String(eventId || ''))) {
+            return { status: 'uncertain', httpStatus: null, code: null };
+        }
+        const response = await musicianXeapiRequest(context, MUSICIAN_XEAPI_DELETE_PATH, { id: eventId });
+        if (!response.ok) {
+            return { status: response.failed ? 'failed' : 'uncertain',
+                httpStatus: response.status, code: null, stage: response.stage, authMode: response.authMode };
+        }
+        return { ...musicianDeleteOutcome(response.payload, response.status), authMode: response.authMode };
+    }
+
+    function musicianNotePayload(draft, image) {
+        const msg = `${MUSICIAN_NOTE_TOPIC} ${String(draft.body || '').trim()}`;
+        if (msg.length > 2000) throw new Error('正文加上任务话题后超过 2000 字，请缩短正文。');
+        return { title: draft.title, msg, type: 'noresource', pics: JSON.stringify([image]),
+            uuid: crypto.randomUUID().replace(/-/g, ''), addComment: false,
+            privacySetting: '0', socialSpaceVisible: 1 };
+    }
+
+    function musicianRequestError(status, code, message) {
+        const error = new Error(message);
+        error.httpStatus = status;
+        error.apiCode = Number.isInteger(code) ? code : null;
+        return error;
+    }
+
+    function musicianPublishResponse(response) {
+        const code = /^\d{3}$/.test(String(response?.code)) ? Number(response.code) : null;
+        if (code === 200) return { code, error: null };
+        const hasReceipt = !!(response?.id || response?.event || response?.needPolling);
+        const securityBlocked = code === 250 && !hasReceipt
+            && [response?.message, response?.msg].some((message) => typeof message === 'string' && message.trim() === '安全验证分享异常');
+        const error = musicianRequestError(null, code, securityBlocked
+            ? musicianNoteBlockReason({ state: 'security-blocked', noteVersion: CURRENT_VERSION })
+            : `网易云接口返回 ${code ?? '未知状态'}，请检查登录、任务资格或先完成官方验证。`);
+        error.securityBlocked = securityBlocked;
+        error.apiRejected = !hasReceipt && code !== null && code >= 300 && code < 500;
+        return { code, error };
+    }
+
+    async function publishMusicianNoteWithXeapi(context, draft, image) {
+        assertMusicianTaskContext(context);
+        const payload = musicianNotePayload(draft, image);
+        const response = await musicianXeapiRequest(context, MUSICIAN_XEAPI_SHARE_PATH, payload,
+            { timeout: 30000 });
+        if (!response.ok) {
+            const failure = musicianRequestError(response.status, null, response.failed
+                ? `网易云发布请求被拒绝（HTTP ${response.status}），结果待核对；不会自动重发。`
+                : response.beforeRequest
+                ? `网易云发布准备失败，尚未提交动态；未自动重试。（阶段：${response.stage}）`
+                : `网易云发布请求失败，结果待核对；不会自动重发。（阶段：${response.stage}）`);
+            failure.apiRejected = response.failed;
+            failure.beforeSubmit = response.beforeRequest === true;
+            throw failure;
+        }
+        const parsed = musicianPublishResponse(response.payload);
+        if (parsed.error) throw parsed.error;
+        return response.payload;
+    }
+
+    function musicianUploadUrl(node, allocation) {
+        const url = new URL(node);
+        if (!/^nosup-[a-z0-9-]+\.127\.net$/.test(url.hostname) || !['http:', 'https:'].includes(url.protocol)
+            || url.username || url.password || url.port || url.pathname !== '/' || url.search || url.hash) throw new Error('图片上传节点不在允许范围内。');
+        if (!/^[a-zA-Z0-9_-]+$/.test(allocation.bucket || '') || !allocation.objectKey || !allocation.token) throw new Error('图片上传凭证不完整。');
+        const segments = String(allocation.objectKey).split('/');
+        if (segments.some((segment) => !segment || segment === '.' || segment === '..')) throw new Error('图片上传路径无效。');
+        return `https://${url.hostname}/${allocation.bucket}/${segments.map(encodeURIComponent).join('/')}?version=1.0&offset=0&complete=true`;
+    }
+
+    function musicianUploadRequest(context, options, stage = '图片传输') {
+        assertMusicianTaskContext(context);
+        const url = new URL(options.url);
+        const isDiscovery = options.method === 'GET' && url.hostname === 'wanproxy.127.net' && url.pathname === '/lbs';
+        const isUpload = options.method === 'POST' && /^nosup-[a-z0-9-]+\.127\.net$/.test(url.hostname);
+        if (url.protocol !== 'https:' || url.username || url.password || url.port || url.hash || (!isDiscovery && !isUpload)) {
+            throw new Error('图片请求目标不在允许范围内。');
+        }
+        return new Promise((resolve, reject) => {
+            let handle;
+            let settled = false;
+            let timer = null;
+            const failure = (reason, response) => {
+                const status = Number(response?.status);
+                return new Error(`${stage}失败（${url.hostname}${status > 0 ? `，HTTP ${status}` : ''}）：${reason} 本次尚未提交动态，未自动重试。`);
+            };
+            const finish = (error, result) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                context.signal.removeEventListener('abort', abort);
+                if (error) reject(error); else resolve(result);
+            };
+            const cancelRequest = () => { try { handle?.abort(); } catch {} };
+            const abort = () => { finish(new Error(`${stage}已取消，本次尚未提交动态。`)); cancelRequest(); };
+            const timeout = () => { finish(failure('请求超时，请检查代理或网络。')); cancelRequest(); };
+            context.signal.addEventListener('abort', abort, { once: true });
+            timer = setTimeout(timeout, 60000);
+            try {
+                handle = GM_xmlhttpRequest({
+                    ...options, anonymous: true, redirect: 'error', timeout: 60000,
+                    onload: (response) => {
+                        try {
+                            assertMusicianTaskContext(context);
+                            if (response.finalUrl && new URL(response.finalUrl).origin !== url.origin) throw failure('请求被重定向，已停止。');
+                            if (response.status < 200 || response.status >= 300) throw failure('图片服务未接受请求。', response);
+                            finish(null, response);
+                        } catch (error) { finish(error); }
+                    },
+                    onerror: (response) => finish(failure('请确认已覆盖安装最新版，并允许脚本访问 127.net 及其子域；再检查代理或网络。', response)),
+                    ontimeout: timeout,
+                    onabort: () => finish(new Error(`${stage}已取消，本次尚未提交动态。`)),
+                });
+            } catch {
+                finish(failure('请求未能发起，请确认 Tampermonkey 跨域权限及版本。'));
+            }
+        });
+    }
+
+    async function musicianUploadNodes(context, bucket) {
+        if (!/^[a-zA-Z0-9_-]+$/.test(bucket || '')) throw new Error('图片存储桶信息不完整。');
+        const location = await musicianUploadRequest(context, {
+            method: 'GET', url: `https://wanproxy.127.net/lbs?${new URLSearchParams({ version: '1.0', bucketname: bucket })}`,
+        }, '查询上传节点');
+        let nodes;
+        try { nodes = parseMusicianJson(location.responseText)?.upload; } catch {}
+        if (!Array.isArray(nodes) || !nodes.length || nodes.some((node) => typeof node !== 'string')) {
+            throw new Error('查询上传节点失败：未返回有效节点列表。本次尚未提交动态。');
+        }
+        return nodes;
+    }
+
+    async function probeMusicianImageConnection(context) {
+        setMusicianTaskStatus('正在测试图片节点查询连接，不上传图片，也不发布动态…');
+        const nodes = await musicianUploadNodes(context, 'cloudmusic');
+        const node = new URL(musicianUploadUrl(nodes[0], { bucket: 'cloudmusic', objectKey: 'connection-check', token: 'unused' })).hostname;
+        setMusicianTaskStatus(`上传节点查询成功：${node}。此测试仅验证查询连接，不代表图片已能上传；没有上传图片或发布动态。`);
+    }
+
+    function musicianPictureInfo(info) {
+        const readId = (name, fallback = '') => {
+            const value = info[`${name}Str`] ?? info[name] ?? fallback;
+            if (typeof value === 'number' && !Number.isSafeInteger(value)) throw new Error('图片 ID 精度不可靠，已停止。');
+            const text = String(value);
+            if (!/^\d+$/.test(text) || /^0+$/.test(text)) throw new Error('图片元数据不完整。');
+            return text;
+        };
+        const originId = readId('originId');
+        const squareId = readId('squareId');
+        const rectangleId = readId('rectangleId');
+        const width = Number(info.width);
+        const height = Number(info.height);
+        if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) throw new Error('图片尺寸无效。');
+        return { originId, squareId, rectangleId, pcSquareId: readId('pcSquareId', squareId),
+            pcRectangleId: readId('pcRectangleId', rectangleId), originJpgId: readId('originJpgId', originId), width, height, index: 0 };
+    }
+
+    async function uploadMusicianNoteImage(context, file) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        assertMusicianTaskContext(context);
+        const extension = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[file.type];
+        setMusicianTaskStatus('图片 1/4：通过 App 协议申请上传凭证，尚未提交动态…');
+        const tokenResponse = await musicianXeapiRequest(context, MUSICIAN_XEAPI_NOS_TOKEN_PATH, {
+            local: 'false', nos_product: 0, type: 'image',
+            filename: `note.${extension}`, fileSize: bytes.length, md5: musicianMd5(bytes), ext: extension,
+        });
+        if (!tokenResponse.ok) throw new Error(`图片上传凭证请求失败（阶段：${tokenResponse.stage}），尚未提交动态，未自动重试。`);
+        const allocation = tokenResponse.payload?.result;
+        if (!allocation || !/^\d+$/.test(String(allocation.docId || ''))) throw new Error('图片上传凭证无效。');
+        setMusicianTaskStatus('图片 2/4：查询上传节点，尚未提交动态…');
+        const nodes = await musicianUploadNodes(context, allocation.bucket);
+        const url = musicianUploadUrl(nodes[0], allocation);
+        setMusicianTaskStatus('图片 3/4：传输图片，尚未提交动态…');
+        await musicianUploadRequest(context, { method: 'POST', url, data: new Blob([bytes], { type: file.type }), headers: {
+            'X-Nos-Token': allocation.token, 'Content-Type': file.type,
+        } }, '上传图片');
+        setMusicianTaskStatus('图片 4/4：确认图片信息，尚未提交动态…');
+        const imageResponse = await musicianXeapiRequest(context,
+            `${MUSICIAN_XEAPI_IMG_INFO_PATH}?${new URLSearchParams({ imgid: allocation.docId, format: extension })}`, {});
+        if (!imageResponse.ok) throw new Error(`确认图片信息失败（阶段：${imageResponse.stage}），尚未提交动态，未自动重试。`);
+        const image = imageResponse.payload;
+        if (Number(image?.code) !== 200) throw new Error(`确认图片信息失败（code ${image?.code ?? '未知'}），尚未提交动态，未自动重试。`);
+        return musicianPictureInfo(image.picInfo || {});
+    }
+
+    async function publishMusicianNote(context, draft) {
+        if (!musicianTaskSnapshot) throw new Error('请先读取任务并确认网易云账号。');
+        const expectedId = musicianTaskSnapshot.account.id;
+        const snapshot = await loadMusicianTasks(context, expectedId);
+        const noteTask = snapshot.tasks.find((task) => task.code === 'mission_code_musician_notebook_publish');
+        if (!snapshot.info.isMusician || !noteTask || noteTask.done) throw new Error('当前没有待完成的图文笔记任务，不发布。');
+        const recordKey = musicianNoteRecordKey(context, expectedId);
+        const previousRecord = GM_getValue(recordKey, null);
+        const blocked = musicianNoteBlockReason(previousRecord);
+        if (blocked) throw new Error(blocked);
+        validateMusicianNoteDraft(draft);
+        assertMusicianTaskContext(context);
+        setMusicianTaskStatus('正在准备 App 发布；尚未上传图片或发布笔记…');
+        const deleteHint = musicianNoteAutoDeleteEnabled()
+            ? '发布后 5 分钟回查：只有图文任务天数增加，才自动删除这篇。'
+            : '发布后不自动删除。';
+        if (!window.confirm(`将公开发布到「${snapshot.account.nickname}」（UID ${expectedId}）：\n\n${draft.title}\n${draft.body}\n\n图片：${draft.file.name}\n${deleteHint}确认内容及图片授权后继续？`)) return;
+        assertMusicianTaskContext(context);
+        setMusicianTaskStatus('正在上传图片；尚未发布笔记…');
+        const picture = await uploadMusicianNoteImage(context, draft.file);
+        await verifyMusicianHelper(context);
+        await readMusicianAccount(context, expectedId);
+        const autoDelete = musicianNoteAutoDeleteEnabled();
+        const record = { state: 'pending', day: currentBeijingDateKey(), cycle: snapshot.cycle,
+            uuid: crypto.randomUUID().replace(/-/g, ''), at: Date.now(), noteVersion: CURRENT_VERSION,
+            accountId: expectedId, autoDelete, progress: noteTask.progress,
+            nextAt: Date.now() + MUSICIAN_NOTE_PROGRESS_DELAY_MS };
+        GM_setValue(recordKey, record);
+        setMusicianTaskStatus('正在提交笔记。若结果不明，不会自动重发。');
+        let response;
+        try {
+            response = await publishMusicianNoteWithXeapi(context, draft, picture);
+        } catch (error) {
+            if (error?.beforeSubmit === true) {
+                if (previousRecord === null && typeof GM_deleteValue === 'function') GM_deleteValue(recordKey);
+                else GM_setValue(recordKey, previousRecord);
+                throw error;
+            }
+            GM_setValue(recordKey, { ...record,
+                state: musicianNoteFailureState(error),
+                httpStatus: Number.isInteger(error.httpStatus) ? error.httpStatus : null,
+                apiCode: Number.isInteger(error.apiCode) ? error.apiCode : null,
+            });
+            if (error.securityBlocked || error.apiRejected) throw error;
+            const detail = error.apiCode !== undefined && error.apiCode !== null ? `网易云 code ${error.apiCode}`
+                : error.responseFormat === 'non-json' ? `HTTP ${error.httpStatus}，非 JSON 响应，无法确认动态 ID`
+                : error.responseFormat === 'empty' ? `HTTP ${error.httpStatus}，空响应，无法确认动态 ID`
+                : error.httpStatus ? `HTTP ${error.httpStatus}`
+                : '网络请求异常';
+            throw new Error(`发布结果不明，已锁定重发。请先到网易云动态页核对。（${detail}）`);
+        }
+        const eventId = String(response.id || response.event?.id || '');
+        if (!/^[1-9]\d*$/.test(eventId)) {
+            GM_setValue(recordKey, { ...record, state: 'uncertain' });
+            throw new Error('接口未返回有效动态 ID，结果待核对；不会自动重发。');
+        }
+        GM_setValue(recordKey, { ...record, state: 'published', eventId });
+        if (autoDelete) scheduleMusicianNoteProgressCheck();
+        setMusicianTaskStatus(`笔记已发布，动态 ID ${eventId}。${musicianNoteProgressStatus(GM_getValue(recordKey, null))}`);
+    }
+
+    async function resolveMusicianNote(context) {
+        if (!musicianTaskSnapshot) throw new Error('请先读取任务。');
+        const account = await readMusicianAccount(context, musicianTaskSnapshot.account.id);
+        const key = musicianNoteRecordKey(context, account.id);
+        const record = GM_getValue(key, null);
+        if (record?.state === 'security-blocked' && record?.noteVersion === CURRENT_VERSION) throw new Error(musicianNoteBlockReason(record));
+        if (!['pending', 'uncertain', 'security-blocked'].includes(record?.state)) throw new Error('没有待核对的发布记录。');
+        if (!window.confirm(`请先打开「${account.nickname}」的网易云动态页检查。\n只有确认上次没有发布成功，才可解除锁定；已发布请取消，避免重复发帖。\n你确认上次没有发布成功吗？`)) return;
+        assertMusicianTaskContext(context);
+        GM_setValue(key, { ...record, state: 'manually-cleared' });
+        setMusicianTaskStatus('已按你的核查解除待确认记录，没有自动重发。');
+    }
+
+    async function manualTestDeleteMusicianNote(context) {
+        if (!musicianTaskSnapshot) throw new Error('请先读取任务。');
+        const account = await readMusicianAccount(context, musicianTaskSnapshot.account.id);
+        const key = musicianNoteRecordKey(context, account.id);
+        const record = GM_getValue(key, null);
+        const eventId = String(record?.eventId || '');
+        if (record?.state !== 'published' || record.deleteState === 'deleted' || !/^[1-9]\d*$/.test(eventId)) {
+            throw new Error('当前没有可测试删除的本脚本已发布笔记记录。');
+        }
+        if (!window.confirm(`将向网易云发起一次 XEAPI 删除测试：\n账号：${account.nickname}（UID ${account.id}）\n动态 ID：${eventId}\n\n不会发布新笔记，也不会自动重试。确认继续吗？`)) return;
+        assertMusicianTaskContext(context);
+        setMusicianTaskStatus(`正在通过 XEAPI 测试删除动态 ID ${eventId}…`);
+        const outcome = await deleteMusicianNote(context, eventId);
+        assertMusicianTaskContext(context);
+        const nextState = outcome.status === 'success' ? 'deleted'
+            : outcome.status === 'failed' ? 'delete-failed' : 'delete-uncertain';
+        GM_setValue(key, {
+            ...record, deletePath: 'xeapi', deleteVersion: CURRENT_VERSION,
+            deleteState: nextState, deleteCode: outcome.code,
+            deleteHttpStatus: outcome.httpStatus, deleteStage: outcome.stage || null,
+        });
+        const modeLabel = outcome.authMode === 'gm-cookie' ? 'GM_cookie 凭证'
+            : outcome.authMode === 'browser-cookie' ? '浏览器同源凭证' : '未获取凭证';
+        const stageLabel = outcome.stage ? `，阶段：${({
+            cookie: '读取登录凭证', key: '公钥握手/加密', request: '发送删除请求', decode: '解析响应',
+        })[outcome.stage] || outcome.stage}` : '';
+        const codeLabel = [
+            outcome.httpStatus ? `HTTP ${outcome.httpStatus}` : '',
+            outcome.code ? `code ${outcome.code}` : '',
+        ].filter(Boolean).join('，');
+        if (outcome.status === 'success') {
+            setMusicianTaskStatus(`测试删除成功：动态 ID ${eventId} 已删除（${modeLabel}${codeLabel ? `，${codeLabel}` : ''}）。请刷新个人动态页核对。`);
+        } else if (outcome.status === 'failed') {
+            setMusicianTaskStatus(`测试删除被网易云拒绝：动态 ID ${eventId}（${modeLabel}${codeLabel ? `，${codeLabel}` : ''}${stageLabel}）；未自动重试。`);
+        } else {
+            setMusicianTaskStatus(`测试删除结果未确认：动态 ID ${eventId}（${modeLabel}${codeLabel ? `，${codeLabel}` : ''}${stageLabel}）；未自动重试。`);
+        }
+    }
+
+    async function runMusicianTaskAction(action, verifiedUser = null) {
+        if (musicianTaskBusy) return;
+        updateMusicianTaskAccess();
+        if (!canUseMusicianTasks()) { setMusicianTaskStatus('仅有效且未受限的 Helper 可使用。'); return; }
+        const draft = action === 'publish' ? {
+            title: document.getElementById('musician-note-title').value.trim(),
+            body: document.getElementById('musician-note-body').value.trim(),
+            file: document.getElementById('musician-note-image').files?.[0],
+        } : null;
+        musicianTaskBusy = true;
+        musicianTaskController = new AbortController();
+        const context = { epoch: musicianTaskEpoch, token: GM_getValue(TOKEN_KEY, ''),
+            helperId: currentHelperUserId(), signal: musicianTaskController.signal };
+        updateMusicianTaskAccess();
+        const alreadyVerified = action === 'refresh' && verifiedUser === currentUserState;
+        setMusicianTaskStatus(alreadyVerified ? '正在读取网易云任务…' : '正在核验 Helper 资格…');
+        try {
+            if (!alreadyVerified) await verifyMusicianHelper(context);
+            if (action === 'refresh') {
+                const snapshot = await loadMusicianTasks(context);
+                const claimed = await maybeAutoClaimMusicianVip(context, snapshot);
+                if (!claimed?.handled) setMusicianTaskStatus(alreadyVerified ? '' : '任务已刷新。');
+            } else if (action === 'claim') {
+                const snapshot = await loadMusicianTasks(context);
+                if (!musicianVipClaimEligible(snapshot)) throw new Error('当前尚未满足黑胶会员申领条件（需为音乐人且平台返回可领取）。');
+                if (!navigator.locks?.request) throw new Error('当前浏览器缺少跨标签锁，请使用新版 Chrome / Edge 的 HTTPS 页面。');
+                await navigator.locks.request(MUSICIAN_VIP_CLAIM_LOCK, { ifAvailable: true }, async (lock) => {
+                    if (!lock) throw new Error('其他标签页正在处理黑胶会员申领，请稍后再试。');
+                    await executeMusicianVipClaim(context, snapshot, { manual: true });
+                });
+            } else if (action === 'vip-resolve') {
+                if (!navigator.locks?.request) throw new Error('当前浏览器缺少跨标签锁，请使用新版 Chrome / Edge 的 HTTPS 页面。');
+                await navigator.locks.request(MUSICIAN_VIP_CLAIM_LOCK, { ifAvailable: true }, async (lock) => {
+                    if (!lock) throw new Error('其他标签页正在处理黑胶会员申领，请稍后再试。');
+                    await resolveMusicianVipClaim(context);
+                });
+            } else if (action === 'probe') {
+                await probeMusicianImageConnection(context);
+            } else if (action === 'publish' || action === 'resolve' || action === 'delete-test') {
+                if (!navigator.locks?.request) throw new Error('当前浏览器缺少跨标签锁，请使用新版 Chrome / Edge 的 HTTPS 页面。');
+                await navigator.locks.request('music-helper-musician-note', { ifAvailable: true }, async (lock) => {
+                    if (!lock) throw new Error('其他标签页正在处理笔记，请稍后再试。');
+                    if (action === 'publish') await publishMusicianNote(context, draft);
+                    else if (action === 'delete-test') await manualTestDeleteMusicianNote(context);
+                    else await resolveMusicianNote(context);
+                });
+            }
+        } catch (error) {
+            if (context.epoch === musicianTaskEpoch) setMusicianTaskStatus(error.message || '操作失败，未自动重试。');
+        } finally {
+            musicianTaskBusy = false;
+            musicianTaskController = null;
+            updateMusicianTaskAccess();
+        }
+    }
+
     function activateHelperTab(tabName, persist = true) {
-        const nextTab = ['help', 'wallet', 'account'].includes(tabName) ? tabName : 'help';
+        const requestedTab = tabName === 'musician' && !canUseMusicianTasks() ? 'help' : tabName;
+        const nextTab = ['help', 'wallet', 'account', 'musician'].includes(requestedTab) ? requestedTab : 'help';
         document.querySelectorAll('[data-helper-tab]').forEach((button) => {
             const active = button.dataset.helperTab === nextTab;
             button.classList.toggle('active', active);
@@ -1643,6 +3643,7 @@
             registerButton.innerText = currentUserState && currentUserState.isRegistered ? '续购 / 查看 Helper 商品' : '购买 Helper';
         }
         updateAccountSummary();
+        updateMusicianTaskAccess();
     }
 
     function updateAccountSummary() {
@@ -1995,6 +3996,7 @@
                             <button type="button" data-helper-tab="help" role="tab"><span>▶</span>互助</button>
                             <button type="button" data-helper-tab="wallet" role="tab"><span>◈</span>钱包</button>
                             <button type="button" data-helper-tab="account" role="tab"><span>●</span>账户</button>
+                            <button id="musician-task-tab" type="button" data-helper-tab="musician" role="tab" hidden><span>♫</span>黑胶</button>
                         </div>
 
                         <section class="helper-tab-panel" data-helper-panel="help" role="tabpanel">
@@ -2017,6 +4019,75 @@
                             <button id="toggle-helper" class="helper-btn helper-btn-primary" type="button">保存目标 / 启动助力</button>
                             <div id="helper-info" class="helper-status-card" style="display:none;">就绪...</div>
                             <button id="manual-btn" class="helper-btn helper-btn-danger helper-manual-btn" type="button" style="display:none;">点我激活播放</button>
+                        </section>
+
+                        <section id="musician-task-panel" class="helper-tab-panel" data-helper-panel="musician" role="tabpanel" hidden>
+                            <div class="musician-overview">
+                                <div class="musician-overview-head">
+                                    <div>
+                                        <small>音乐人 · 黑胶会员</small>
+                                        <strong>本期前置任务</strong>
+                                    </div>
+                                    <span id="musician-task-state" class="musician-state">未读取</span>
+                                </div>
+                                <div id="musician-task-summary" class="musician-account">请先登录网易云音乐</div>
+                                <div id="musician-task-list" class="musician-task-list"></div>
+                                <div id="musician-task-meta" class="musician-meta"></div>
+                                <div class="musician-overview-actions">
+                                    <button id="musician-task-refresh" class="helper-btn helper-btn-ghost" type="button">刷新任务</button>
+                                    <button id="musician-vip-claim" class="helper-btn helper-btn-ghost" type="button" hidden disabled>申领黑胶</button>
+                                    <span>进度以网易云返回为准</span>
+                                </div>
+                            </div>
+                            <label class="helper-volunteer-option">
+                                <input id="musician-vip-auto-claim" type="checkbox">
+                                <span><strong>可领取时自动申领黑胶会员</strong><small>默认关闭。开启后立即检查；检测到可领取时调用官方 WEAPI 每期申领一次并刷新状态，异常或结果不明不会自动重试。</small></span>
+                            </label>
+                            <p id="musician-vip-receipt" class="helper-status-card" role="status" aria-live="polite" hidden></p>
+                            <div class="musician-automation">
+                                <div class="musician-automation-head">
+                                    <div><strong>自动发布图文</strong><small>每日随机 1 条 · 池内抽取</small></div>
+                                    <span class="helper-lock-badge">待接入</span>
+                                </div>
+                                <p>文本从 CF 内容池抽取，图片仅保存图床 URL，节省存储。</p>
+                            </div>
+                            <label class="helper-volunteer-option">
+                                <input id="musician-note-auto-delete" type="checkbox">
+                                <span><strong>任务计数增加后自动删除笔记</strong><small>仅处理脚本有发布回执的笔记。发布 5 分钟后回查；同一周期内图文天数增加才删除一次。</small></span>
+                            </label>
+                            <p id="musician-note-receipt" class="helper-status-card" role="status" aria-live="polite" hidden></p>
+                            <div id="musician-note-official" class="musician-automation" hidden>
+                                <div class="musician-automation-head"><div><strong>在网易云官方发布图文</strong></div></div>
+                                <p>用上方显示的网易云账号，在官方编辑器粘贴正文、选图并发布。网页不能发笔记时，请从 App 的音乐人黑胶任务页进入发布。</p>
+                                <div class="musician-debug-fields">
+                                    <label for="musician-note-official-body">带任务话题的正文</label>
+                                    <textarea id="musician-note-official-body" rows="3" maxlength="2000"></textarea>
+                                </div>
+                                <div class="musician-overview-actions musician-official-actions">
+                                    <button id="musician-note-official-copy" class="helper-btn helper-btn-ghost" type="button">复制正文</button>
+                                    <a class="helper-btn helper-btn-ghost" href="https://music.163.com/#/friend" target="_blank" rel="noopener noreferrer">打开官方动态页</a>
+                                    <button id="musician-note-official-refresh" class="helper-btn helper-btn-ghost" type="button">发布后刷新任务</button>
+                                </div>
+                                <p>刷新只按网易云返回更新任务；官方手动发布的笔记不会被脚本自动删除。</p>
+                            </div>
+                            <details class="musician-advanced">
+                                <summary>调试与异常处理</summary>
+                                <div class="musician-debug-fields">
+                                    <button id="musician-image-probe" class="helper-btn helper-btn-ghost" type="button">测试图片查询连接（不上传）</button>
+                                    <p class="helper-card-copy">仅用于手动测试公开发布，请使用有权发布的图文。</p>
+                                    <label for="musician-note-title">标题</label>
+                                    <input id="musician-note-title" type="text" maxlength="80" placeholder="图文标题">
+                                    <label for="musician-note-body">正文</label>
+                                    <textarea id="musician-note-body" rows="3" maxlength="2000" placeholder="准备发布的正文"></textarea>
+                                    <label for="musician-note-image">图片（JPG / PNG / WebP，最大 5 MB）</label>
+                                    <input id="musician-note-image" type="file" accept="image/jpeg,image/png,image/webp">
+                                    <button id="musician-note-publish" class="helper-btn helper-btn-ghost" type="button" disabled>手动发布一篇</button>
+                                    <button id="musician-note-delete-test" class="helper-btn helper-btn-ghost" type="button" hidden disabled>测试删除本篇记录笔记</button>
+                                    <button id="musician-note-resolve" class="helper-btn helper-btn-ghost" type="button" hidden disabled>已核查未发布，解除待确认记录</button>
+                                    <button id="musician-vip-resolve" class="helper-btn helper-btn-ghost" type="button" hidden disabled>已核对未领取，解除申领锁定</button>
+                                </div>
+                            </details>
+                            <p id="musician-task-status" class="helper-status-card" role="status" aria-live="polite" hidden></p>
                         </section>
 
                         <section class="helper-tab-panel" data-helper-panel="wallet" role="tabpanel">
@@ -2209,6 +4280,52 @@
             .helper-auth-card p { margin: 4px 0 0; color: var(--mh-muted); font-size: 11px; line-height: 1.5; }
             .helper-auth-icon { display: grid; width: 38px; height: 38px; place-items: center; border-radius: 12px; color: #fff; background: #1e1f22; font-size: 12px; font-weight: 800; }
             .helper-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin-bottom: 12px; padding: 4px; border-radius: 12px; background: var(--mh-soft); }
+            #musician-task-tab[hidden], #musician-task-panel[hidden] { display: none; }
+            .musician-overview { display:grid; gap:10px; padding:13px; border:1px solid #ecdcdd; border-radius:14px; background:linear-gradient(150deg,#fff 0%,#fff8f8 100%); }
+            .musician-overview-head { display:flex; align-items:flex-start; justify-content:space-between; gap:9px; }
+            .musician-overview-head > div { display:grid; gap:2px; min-width:0; }
+            .musician-overview-head small { color:#9a7779; font-size:9px; font-weight:700; letter-spacing:.08em; }
+            .musician-overview-head strong { color:var(--mh-ink); font-size:15px; }
+            .musician-state { flex:none; padding:4px 7px; border-radius:999px; color:#8b5c22; background:#fff0d6; font-size:9px; font-weight:700; }
+            .musician-state.ok { color:#23643c; background:#e7f6ed; }
+            .musician-state.warn { color:#a33a40; background:#feecee; }
+            .musician-account { padding-bottom:9px; border-bottom:1px solid #f2e7e8; color:#6c5d5e; font-size:11px; line-height:1.55; overflow-wrap:anywhere; }
+            .musician-task-list { display:grid; gap:7px; }
+            .musician-task-item { display:grid; gap:5px; padding:9px 10px; border:1px solid var(--mh-line); border-radius:10px; background:#fff; }
+            .musician-task-item.done { border-color:#cfe9d8; background:#f7fcf9; }
+            .musician-task-row { display:flex; align-items:baseline; justify-content:space-between; gap:8px; }
+            .musician-task-name { min-width:0; color:#3e3a3a; font-size:11px; font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+            .musician-task-value { flex:none; color:#8f5e61; font-size:11px; font-variant-numeric:tabular-nums; font-weight:700; }
+            .musician-task-item.done .musician-task-value { color:#2e7d4d; }
+            .musician-task-bar { height:4px; overflow:hidden; border-radius:999px; background:#f0eaeb; }
+            .musician-task-bar > span { display:block; height:100%; border-radius:inherit; background:linear-gradient(90deg,#e97876,#d64147); }
+            .musician-task-item.done .musician-task-bar > span { background:#5aaa76; }
+            .musician-task-note { color:#8a7d7e; font-size:10px; line-height:1.45; overflow-wrap:anywhere; }
+            .musician-meta { display:grid; gap:3px; padding:8px 9px; border-radius:9px; color:#7d6b6c; background:#f8f3f3; font-size:10px; line-height:1.55; }
+            .musician-meta strong { color:#5e494b; font-weight:700; }
+            .musician-overview-actions { display:flex; align-items:center; gap:8px; }
+            .musician-overview-actions button { flex:none; width:auto; padding:7px 10px; }
+            .musician-overview-actions span { color:#a09293; font-size:9px; }
+            .musician-automation { display:grid; gap:6px; padding:11px 12px; border:1px dashed #ded7d0; border-radius:12px; background:#fbfaf8; }
+            .musician-automation-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+            .musician-automation-head > div { display:grid; gap:1px; }
+            .musician-automation-head strong { color:#50494a; font-size:11px; }
+            .musician-automation-head small { color:#a09596; font-size:9px; }
+            .musician-automation p { margin:0; color:#8e8384; font-size:10px; line-height:1.5; }
+            #musician-note-official[hidden] { display:none; }
+            .musician-official-actions { flex-wrap:wrap; }
+            .musician-official-actions a.helper-btn { width:auto; padding:7px 10px; text-decoration:none; }
+            .musician-advanced { border-top:1px solid var(--mh-line); padding-top:9px; }
+            .musician-advanced summary { color:#777072; font-size:10px; font-weight:700; cursor:pointer; }
+            .musician-debug-fields { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; padding-top:8px; }
+            .musician-debug-fields label { font-size:11px; color:var(--mh-muted); }
+            #musician-task-panel .musician-debug-fields :is(input, textarea) { display:block; width:100%; min-width:0; height:auto; min-height:32px; margin:0; padding:7px 8px; border:1px solid var(--mh-line); border-radius:8px; color:var(--mh-ink); background:#fff; font:inherit; font-size:11px; }
+            #musician-task-panel #musician-note-title { height:32px; }
+            .musician-debug-fields textarea { resize:vertical; }
+            .musician-debug-fields .helper-card-copy { margin:0; }
+            #musician-note-resolve[hidden], #musician-note-delete-test[hidden], #musician-vip-claim[hidden], #musician-vip-resolve[hidden] { display:none; }
+            #musician-task-status, #musician-note-receipt, #musician-vip-receipt { white-space:pre-wrap; }
+            #musician-task-status[hidden], #musician-note-receipt[hidden], #musician-vip-receipt[hidden] { display:none; }
             .helper-tabs button {
                 display: flex;
                 align-items: center;
@@ -2352,6 +4469,25 @@
         });
         activateHelperTab(savedTab, false);
         bindRedPacketPopupControls();
+        document.getElementById('musician-task-refresh').onclick = () => { void runMusicianTaskAction('refresh'); };
+        document.getElementById('musician-vip-claim').onclick = () => { void runMusicianTaskAction('claim'); };
+        document.getElementById('musician-vip-resolve').onclick = () => { void runMusicianTaskAction('vip-resolve'); };
+        document.getElementById('musician-image-probe').onclick = () => { void runMusicianTaskAction('probe'); };
+        document.getElementById('musician-note-publish').onclick = () => { void runMusicianTaskAction('publish'); };
+        document.getElementById('musician-note-delete-test').onclick = () => { void runMusicianTaskAction('delete-test'); };
+        document.getElementById('musician-note-resolve').onclick = () => { void runMusicianTaskAction('resolve'); };
+        document.getElementById('musician-note-official-copy').onclick = () => { void copyMusicianOfficialNote(); };
+        document.getElementById('musician-note-official-refresh').onclick = () => { void runMusicianTaskAction('refresh'); };
+        document.getElementById('musician-vip-auto-claim').onchange = (event) => {
+            GM_setValue(MUSICIAN_VIP_AUTO_CLAIM_KEY, event.target.checked === true);
+            updateMusicianTaskAccess();
+            if (event.target.checked === true) void runMusicianTaskAction('refresh');
+        };
+        document.getElementById('musician-note-auto-delete').onchange = (event) => {
+            GM_setValue(MUSICIAN_NOTE_AUTO_DELETE_KEY, event.target.checked === true);
+            updateMusicianTaskAccess();
+        };
+        setInterval(updateMusicianTaskAccess, 15000);
 
         const merchantHelpButton = document.getElementById('merchant-help-btn');
         const merchantHelpPopover = document.getElementById('merchant-help-popover');
@@ -2696,6 +4832,7 @@
     }
 
     function clearStoredToken(errorCode = '') {
+        resetMusicianTasks();
         stopRedPacketNotifications();
         redPacketNotificationUserId = '';
         const packetEntry = document.getElementById('red-packets-open');
@@ -2710,6 +4847,7 @@
         GM_setValue(ACCESS_EXPIRES_AT_KEY, '');
         GM_setValue(REFRESH_EXPIRES_AT_KEY, '');
         GM_setValue(ERROR_KEY, errorCode || '');
+        updateMusicianTaskAccess();
     }
 
     function storeSessionToken(payload) {
@@ -2905,6 +5043,7 @@
             currentMerchantCredential = d.merchantCredential || { bound: false };
             document.getElementById('red-packets-open').hidden = false;
             updatePrimaryAction();
+            void refreshMusicianTasksOnLoad(d.user);
             updateParticipantInfo(d.participant);
             updateVolunteerModeUI();
             hydrateTargetInput(d.participant);
