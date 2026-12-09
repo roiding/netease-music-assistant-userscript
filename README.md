@@ -317,9 +317,10 @@ Next verification should compare the musician task progress before and after the
 successful publication, then continue only if NetEase records the expected daily
 progress. Preserve existing locks; do not probe alternate publishing routes with
 real content, fabricate verification values, or call every non-JSON response
-encrypted. 4.11.22 replaces the earlier web-composer publication with the minimal XEAPI
-note body; only the web path has a user-reported successful authenticated
-publication so far.
+encrypted. 4.11.22 replaces the earlier web-composer publication with the minimal
+XEAPI note body. The user has since confirmed real-account XEAPI publication and
+deletion succeed; task-progress credit after publication still needs a real
+check.
 The server-side content pool is implemented in the Worker (see the backend
 README): notes are contributed by users through manual publishing, stored in D1
 with images in R2, and drawn once per Helper per Beijing day. Selection,
