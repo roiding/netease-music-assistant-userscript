@@ -249,12 +249,33 @@ successful authenticated publication on the web path. That report does not prove
 every account, cross-tab case or subsequent task-credit change is reliable. If
 the endpoint requires additional verification or changes protocol, the feature
 stops rather than claiming success or retrying publication. Task credit still
-requires real-account verification. Automatic content sourcing and daily
-scheduling are not implemented yet. Automatic deletion and automatic WEAPI VIP
+requires real-account verification. Automatic deletion and automatic WEAPI VIP
 claiming are implemented locally but still need a real logged-in browser
 verification; the claim path has only synthetic encryption/response tests. The
-local candidate is 4.11.22; the backend minimum remains 4.11.7. These changes
+local candidate is 4.12.0; the backend minimum remains 4.11.7. These changes
 have not been published to Greasy Fork or deployed to the Worker.
+
+### Manual publishing and paid note library (4.12.0)
+
+- **手动发布图文** is no longer hidden under the debug section. After a
+  confirmed successful publish, the title, body and the same image file are
+  submitted to `POST /api/notes/library`. Image bytes go to the private R2
+  bucket `netease-music-note-images` through the Worker; the note body and
+  metadata stay in D1. A failed upload is reported but never rolls back or
+  republishes the NetEase note.
+- **每日从图文库自动发布** is an explicit opt-in and off by default. When it
+  is enabled and today's notebook task is still incomplete, a task refresh asks
+  the server for one note (`POST /api/notes/library/draw`), then publishes it
+  through the existing XEAPI pipeline. The server enforces at most one draw per
+  Helper per Beijing day, never serves the Helper's own contribution, and
+  reuses the same note without charging again if the day's draw already exists.
+- Drawing costs `NOTE_LIBRARY_DRAW_PRICE_LDC` (default 1) from the payer's LDC
+  wallet balance, not from `credit`. A zero balance stops publication and tells
+  the user to top up. Publication failures and unknown results follow the
+  existing no-retry rule; the draw is not automatically refunded.
+- Contribution and draw errors never retry automatically.
+  `insufficient_ldc_balance`, `note_library_empty`, `note_image_too_large` and
+  `note_contribution_limit` are surfaced as plain messages.
 
 ### Web publisher investigation
 
@@ -279,15 +300,11 @@ real content, fabricate verification values, or call every non-JSON response
 encrypted. 4.11.22 replaces the earlier web-composer publication with the minimal XEAPI
 note body; only the web path has a user-reported successful authenticated
 publication so far.
-Automated publication from a server-side content pool remains unimplemented.
-
-The planned automation uses a server-side content pool rather than shipping
-content in the userscript. A curated pool of note records (text plus an external
-image-host URL and provenance metadata) would live in Cloudflare storage; image
-bytes stay on the image host to avoid duplicating storage. Selection and the
-one-note-per-eligible-Helper-per-day rule must be enforced server-side, not by
-repeatedly drawing in the browser. The exact publishing schedule, content
-eligibility, duplicate handling and retry rules await the user's specification.
+The server-side content pool is implemented in the Worker (see the backend
+README): notes are contributed by users through manual publishing, stored in D1
+with images in R2, and drawn once per Helper per Beijing day. Selection,
+cooldowns and charging are enforced server-side rather than by repeatedly
+drawing in the browser.
 
 ## Red Packet Amounts (4.10.4)
 

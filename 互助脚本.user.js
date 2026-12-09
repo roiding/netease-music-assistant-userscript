@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐互助播放脚本
 // @namespace    http://tampermonkey.net/
-// @version      4.11.22
+// @version      4.12.0
 // @description  网易云互助播放，支持 LDC 红包、钱包与互助功能。
 // @author       Netease Music Helper
 // @license      Copyright Netease Music Helper
@@ -34,10 +34,11 @@
     if (window.self !== window.top) return;
 
     const SERVICE_ORIGINS = ['https://roiding.dpdns.org', 'https://netease.ran-ding.gq'];
-    const CURRENT_VERSION = '4.11.22';
+    const CURRENT_VERSION = '4.12.0';
     const MUSICIAN_NOTE_TOPIC = '#音乐人黑胶VIP免费申领#';
     const MUSICIAN_VERIFY_SCENE = 'bd5d2f973ef74cd2a61325a412ae54d9';
     const MUSICIAN_NOTE_AUTO_DELETE_KEY = 'musicHelperMusicianNoteAutoDelete';
+    const MUSICIAN_NOTE_LIBRARY_AUTO_KEY = 'musicHelperMusicianNoteLibraryAuto';
     const MUSICIAN_VIP_AUTO_CLAIM_KEY = 'musicHelperMusicianVipAutoClaim';
     const MUSICIAN_VIP_CLAIM_LOCK = 'music-helper-musician-vip-claim';
     const MUSICIAN_VIP_GET_PATH = '/api/nmusician/workbench/special/right/vip/get';
@@ -872,6 +873,13 @@
         if (code === 'targets_monthly_capped') return '当前可用目标都已达到本月被互助上限。';
         if (code === 'targets_temporarily_unavailable') return '当前没有可立即分配的互助任务。';
         if (code === 'credit_topup_disabled') return 'LDC 充值 credit 暂未开放。';
+        if (code === 'ldc_topup_disabled') return 'LDC 钱包充值暂未开放。';
+        if (code === 'insufficient_ldc_balance') return 'LDC 钱包余额不足，请先在钱包充值 LDC。';
+        if (code === 'note_library_unavailable') return '图文库暂未开放。';
+        if (code === 'note_library_empty') return '图文库暂时没有可用稿件。';
+        if (code === 'note_library_helper_required') return '图文库仅对有效 Helper 开放。';
+        if (code === 'note_contribution_limit') return '今日投稿已达上限。';
+        if (code === 'note_image_too_large') return '图片超过 5 MB，未收录。';
         if (code === 'credit_spending_cooldown') return '充值余额开关切换过于频繁，请稍后再试。';
         if (code === 'credit_source_migration') return '余额系统正在升级，暂不处理互助、充值或兑换，请稍后重试。';
         if (code === 'topup_target_required') return '消费用户充值前请先保存一首可用于互助的歌曲或专辑。';
@@ -1366,6 +1374,18 @@
         if (autoDelete) {
             autoDelete.disabled = !allowed;
             autoDelete.checked = musicianNoteAutoDeleteEnabled();
+        }
+        const libraryAuto = document.getElementById('musician-note-library-auto');
+        const libraryConfig = economyState && economyState.noteLibrary;
+        if (libraryAuto) {
+            libraryAuto.disabled = !allowed || !(libraryConfig && libraryConfig.enabled);
+            libraryAuto.checked = musicianNoteLibraryAutoEnabled();
+        }
+        const libraryHint = document.getElementById('musician-note-library-hint');
+        if (libraryHint) {
+            libraryHint.textContent = libraryConfig && libraryConfig.enabled
+                ? `默认关闭。每天最多领取 1 篇，扣 ${libraryConfig.drawPriceLdc} LDC（钱包余额 ${(currentUserState && currentUserState.ldcBalance) || '0'} LDC）；同日重复领取不再扣费，发布失败或结果不明不会自动重发。`
+                : '图文库暂未开放。';
         }
         const resolveButton = document.getElementById('musician-note-resolve');
         if (resolveButton) resolveButton.hidden = !['pending', 'uncertain'].includes(record?.state)
@@ -1931,6 +1951,68 @@
 
     function musicianNoteAutoDeleteEnabled() {
         return GM_getValue(MUSICIAN_NOTE_AUTO_DELETE_KEY, false) === true;
+    }
+
+    function musicianNoteLibraryAutoEnabled() {
+        return GM_getValue(MUSICIAN_NOTE_LIBRARY_AUTO_KEY, false) === true;
+    }
+
+    async function musicianFileToBase64(file) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        let binary = '';
+        for (let index = 0; index < bytes.length; index += 0x8000) {
+            binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+        }
+        return btoa(binary);
+    }
+
+    async function contributeMusicianNote(draft, eventId) {
+        try {
+            if (!(economyState && economyState.noteLibrary && economyState.noteLibrary.enabled)) return '';
+            const result = await callAPI('POST', '/notes/library', {
+                title: draft.title, body: draft.body, imageMime: draft.file.type,
+                imageBase64: await musicianFileToBase64(draft.file), neteaseEventId: eventId,
+            });
+            if (result && result.ok) return result.duplicate ? '该稿件已在图文库中。' : '已收录进图文库，感谢投稿。';
+            return `图文库收录失败：${getPayloadErrorText(result, 'note_library_unavailable')}`;
+        } catch {
+            return '图文库收录失败，不影响本次发布。';
+        }
+    }
+
+    async function maybeAutoPublishFromLibrary(context, snapshot) {
+        if (!musicianNoteLibraryAutoEnabled() || !(economyState && economyState.noteLibrary && economyState.noteLibrary.enabled)) return false;
+        const task = musicianNotebookProgress(snapshot);
+        if (!snapshot?.info?.isMusician || !task || task.done) return false;
+        const record = GM_getValue(musicianNoteRecordKey(context, snapshot.account.id), null);
+        if (musicianNoteBlockReason(record) || !navigator.locks?.request) return false;
+        let handled = false;
+        await navigator.locks.request('music-helper-musician-note', { ifAvailable: true }, async (lock) => {
+            if (!lock) return;
+            handled = true;
+            setMusicianTaskStatus('正在从图文库领取今日稿件…');
+            const result = await callAPI('POST', '/notes/library/draw', {});
+            assertMusicianTaskContext(context);
+            if (!result || isApiErrorPayload(result) || !result.note) {
+                throw new Error(`图文库取稿失败：${getPayloadErrorText(result, 'note_library_unavailable')}`);
+            }
+            if (result.ldcBalance !== undefined) {
+                currentUserState = { ...(currentUserState || {}), ldcBalance: String(result.ldcBalance) };
+                if (typeof currentParticipantState !== 'undefined' && currentParticipantState) {
+                    currentParticipantState = { ...currentParticipantState, ldcBalance: String(result.ldcBalance) };
+                }
+            }
+            const note = result.note;
+            const binary = atob(String(note.imageBase64 || ''));
+            const bytes = new Uint8Array(binary.length);
+            for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+            const extension = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[note.imageMime] || 'jpg';
+            const file = new File([bytes], `library.${extension}`, { type: note.imageMime });
+            const body = String(note.body || '').trim();
+            const title = String(note.title || '').trim() || body.slice(0, 20);
+            await publishMusicianNote(context, { title, body, file }, { source: 'library', chargedLdc: result.chargedLdc });
+        });
+        return handled;
     }
 
     function musicianNotebookProgress(snapshot, code = 'mission_code_musician_notebook_publish') {
@@ -3039,7 +3121,8 @@
         return musicianPictureInfo(image.picInfo || {});
     }
 
-    async function publishMusicianNote(context, draft) {
+    async function publishMusicianNote(context, draft, options = {}) {
+        const fromLibrary = options.source === 'library';
         if (!musicianTaskSnapshot) throw new Error('请先读取任务并确认网易云账号。');
         const expectedId = musicianTaskSnapshot.account.id;
         const snapshot = await loadMusicianTasks(context, expectedId);
@@ -3055,7 +3138,9 @@
         const deleteHint = musicianNoteAutoDeleteEnabled()
             ? '发布后 5 分钟回查：只有图文任务天数增加，才自动删除这篇。'
             : '发布后不自动删除。';
-        if (!window.confirm(`将公开发布到「${snapshot.account.nickname}」（UID ${expectedId}）：\n\n${draft.title}\n${draft.body}\n\n图片：${draft.file.name}\n${deleteHint}确认内容及图片授权后继续？`)) return;
+        const libraryHint = economyState && economyState.noteLibrary && economyState.noteLibrary.enabled
+            ? '\n发布成功后，这篇图文（含图片）会收录进图文库，供其他 Helper 取稿。' : '';
+        if (!fromLibrary && !window.confirm(`将公开发布到「${snapshot.account.nickname}」（UID ${expectedId}）：\n\n${draft.title}\n${draft.body}\n\n图片：${draft.file.name}\n${deleteHint}${libraryHint}\n确认内容及图片授权后继续？`)) return;
         assertMusicianTaskContext(context);
         setMusicianTaskStatus('正在上传图片；尚未发布笔记…');
         const picture = await uploadMusicianNoteImage(context, draft.file);
@@ -3097,7 +3182,14 @@
         }
         GM_setValue(recordKey, { ...record, state: 'published', eventId });
         if (autoDelete) scheduleMusicianNoteProgressCheck();
-        setMusicianTaskStatus(`笔记已发布，动态 ID ${eventId}。${musicianNoteProgressStatus(GM_getValue(recordKey, null))}`);
+        const sourceText = fromLibrary ? `图文库稿件已发布（本次扣 ${options.chargedLdc || '0'} LDC），` : '笔记已发布，';
+        setMusicianTaskStatus(`${sourceText}动态 ID ${eventId}。${musicianNoteProgressStatus(GM_getValue(recordKey, null))}`);
+        if (!fromLibrary) {
+            const contribution = await contributeMusicianNote(draft, eventId);
+            if (contribution && context.epoch === musicianTaskEpoch) {
+                setMusicianTaskStatus(`笔记已发布，动态 ID ${eventId}。${contribution}${musicianNoteProgressStatus(GM_getValue(recordKey, null))}`);
+            }
+        }
     }
 
     async function resolveMusicianNote(context) {
@@ -3173,7 +3265,8 @@
             if (action === 'refresh') {
                 const snapshot = await loadMusicianTasks(context);
                 const claimed = await maybeAutoClaimMusicianVip(context, snapshot);
-                if (!claimed?.handled) setMusicianTaskStatus(alreadyVerified ? '' : '任务已刷新。');
+                const autoPublished = await maybeAutoPublishFromLibrary(context, snapshot);
+                if (!claimed?.handled && !autoPublished) setMusicianTaskStatus(alreadyVerified ? '' : '任务已刷新。');
             } else if (action === 'claim') {
                 const snapshot = await loadMusicianTasks(context);
                 if (!musicianVipClaimEligible(snapshot)) throw new Error('当前尚未满足黑胶会员申领条件（需为音乐人且平台返回可领取）。');
@@ -4046,11 +4139,30 @@
                             <p id="musician-vip-receipt" class="helper-status-card" role="status" aria-live="polite" hidden></p>
                             <div class="musician-automation">
                                 <div class="musician-automation-head">
-                                    <div><strong>自动发布图文</strong><small>每日随机 1 条 · 池内抽取</small></div>
-                                    <span class="helper-lock-badge">待接入</span>
+                                    <div><strong>手动发布图文</strong><small>自动带任务话题</small></div>
                                 </div>
-                                <p>文本从 CF 内容池抽取，图片仅保存图床 URL，节省存储。</p>
+                                <div class="musician-debug-fields">
+                                    <label for="musician-note-title">标题</label>
+                                    <input id="musician-note-title" type="text" maxlength="80" placeholder="图文标题">
+                                    <label for="musician-note-body">正文</label>
+                                    <textarea id="musician-note-body" rows="3" maxlength="2000" placeholder="准备发布的正文"></textarea>
+                                    <label for="musician-note-image">图片（JPG / PNG / WebP，最大 5 MB）</label>
+                                    <input id="musician-note-image" type="file" accept="image/jpeg,image/png,image/webp">
+                                    <button id="musician-note-publish" class="helper-btn helper-btn-ghost" type="button" disabled>发布一篇</button>
+                                </div>
+                                <p>发布成功后，这篇图文（含图片）会收录进图文库，供其他 Helper 取稿。请只发布你有权分享的内容。</p>
                             </div>
+                            <div class="musician-automation">
+                                <div class="musician-automation-head">
+                                    <div><strong>图文库自动发布</strong><small>每日 1 篇 · LDC 付费</small></div>
+                                    <span class="helper-lock-badge">付费</span>
+                                </div>
+                                <p>刷新任务时，如果今天的图文任务还没完成，就从图文库领 1 篇并自动发布。从钱包的 LDC 余额扣费。</p>
+                            </div>
+                            <label class="helper-volunteer-option">
+                                <input id="musician-note-library-auto" type="checkbox">
+                                <span><strong>每日从图文库自动发布</strong><small id="musician-note-library-hint">图文库暂未开放。</small></span>
+                            </label>
                             <label class="helper-volunteer-option">
                                 <input id="musician-note-auto-delete" type="checkbox">
                                 <span><strong>任务计数增加后自动删除笔记</strong><small>仅处理脚本有发布回执的笔记。发布 5 分钟后回查；同一周期内图文天数增加才删除一次。</small></span>
@@ -4074,14 +4186,6 @@
                                 <summary>调试与异常处理</summary>
                                 <div class="musician-debug-fields">
                                     <button id="musician-image-probe" class="helper-btn helper-btn-ghost" type="button">测试图片查询连接（不上传）</button>
-                                    <p class="helper-card-copy">仅用于手动测试公开发布，请使用有权发布的图文。</p>
-                                    <label for="musician-note-title">标题</label>
-                                    <input id="musician-note-title" type="text" maxlength="80" placeholder="图文标题">
-                                    <label for="musician-note-body">正文</label>
-                                    <textarea id="musician-note-body" rows="3" maxlength="2000" placeholder="准备发布的正文"></textarea>
-                                    <label for="musician-note-image">图片（JPG / PNG / WebP，最大 5 MB）</label>
-                                    <input id="musician-note-image" type="file" accept="image/jpeg,image/png,image/webp">
-                                    <button id="musician-note-publish" class="helper-btn helper-btn-ghost" type="button" disabled>手动发布一篇</button>
                                     <button id="musician-note-delete-test" class="helper-btn helper-btn-ghost" type="button" hidden disabled>测试删除本篇记录笔记</button>
                                     <button id="musician-note-resolve" class="helper-btn helper-btn-ghost" type="button" hidden disabled>已核查未发布，解除待确认记录</button>
                                     <button id="musician-vip-resolve" class="helper-btn helper-btn-ghost" type="button" hidden disabled>已核对未领取，解除申领锁定</button>
@@ -4099,7 +4203,8 @@
                                     <p id="credit-spending-hint" class="helper-card-copy" role="status" aria-live="polite"></p>
                                 </div>
                                 <div class="helper-action-grid">
-                                    <button id="credit-topup-btn" class="helper-btn helper-btn-blue" type="button" style="display:none;">LDC 充值</button>
+                                    <button id="credit-topup-btn" class="helper-btn helper-btn-blue" type="button" style="display:none;">充值 credit</button>
+                                    <button id="ldc-topup-btn" class="helper-btn helper-btn-blue" type="button" style="display:none;">充值 LDC 钱包</button>
                                     <button id="credit-convert-btn" class="helper-btn helper-btn-teal" type="button" style="display:none;">credit 转 rcredit</button>
                                     <button id="rcredit-redeem-btn" class="helper-btn helper-btn-purple" type="button" style="display:none;">提现 rcredit</button>
                                 </div>
@@ -4487,6 +4592,11 @@
             GM_setValue(MUSICIAN_NOTE_AUTO_DELETE_KEY, event.target.checked === true);
             updateMusicianTaskAccess();
         };
+        document.getElementById('musician-note-library-auto').onchange = (event) => {
+            GM_setValue(MUSICIAN_NOTE_LIBRARY_AUTO_KEY, event.target.checked === true);
+            updateMusicianTaskAccess();
+            if (event.target.checked === true) void runMusicianTaskAction('refresh');
+        };
         setInterval(updateMusicianTaskAccess, 15000);
 
         const merchantHelpButton = document.getElementById('merchant-help-btn');
@@ -4541,7 +4651,8 @@
             const query = event.target.closest('[data-helper-query]');
             if (query) await queryHelperPurchase(query.dataset.helperQuery);
         };
-        document.getElementById('credit-topup-btn').onclick = startCreditTopup;
+        document.getElementById('credit-topup-btn').onclick = () => startCreditTopup('credit');
+        document.getElementById('ldc-topup-btn').onclick = () => startCreditTopup('ldc');
         document.getElementById('credit-convert-btn').onclick = startCreditConversion;
         document.getElementById('credit-spending-toggle').onclick = toggleCreditSpending;
         document.getElementById('rcredit-redeem-btn').onclick = startRcreditRedemption;
@@ -5039,6 +5150,7 @@
             const accountType = helperAccountType(d.user);
             document.getElementById('login-status').innerText = `已登录: ${d.user.displayName} · ${accountType}`;
             economyState = d.economy || null;
+            currentUserState = { ...currentUserState, ldcBalance: String(d.ldcBalance || '0') };
             capacityState = d.capacity || null;
             currentMerchantCredential = d.merchantCredential || { bound: false };
             document.getElementById('red-packets-open').hidden = false;
@@ -5179,6 +5291,8 @@
         const redeemButton = document.getElementById('rcredit-redeem-btn');
         if (!actions || !summary || !topupButton || !convertButton || !redeemButton) return;
         const topupEnabled = !!(economyState && economyState.topup && economyState.topup.enabled);
+        const ldcTopupEnabled = !!(economyState && economyState.ldcTopup && economyState.ldcTopup.enabled);
+        const ldcTopupButton = document.getElementById('ldc-topup-btn');
         const redemptionEnabled = !!(economyState && economyState.redemption && economyState.redemption.enabled);
         const conversion = creditConversionState;
         const conversionUsed = !!(conversion && conversion.used);
@@ -5188,8 +5302,9 @@
         const canConvert = isHelper && !!conversion && conversion.canConvert !== false && !conversionUsed && maxConvertible > 0;
         const rcredits = Number(participant && participant.rcredits || 0);
         const canRedeem = isHelper && redemptionEnabled && rcredits > 0;
-        actions.style.display = (participant || topupEnabled || canRedeem || (conversion && isHelper)) ? 'block' : 'none';
+        actions.style.display = (participant || topupEnabled || ldcTopupEnabled || canRedeem || (conversion && isHelper)) ? 'block' : 'none';
         topupButton.style.display = topupEnabled ? 'block' : 'none';
+        if (ldcTopupButton) ldcTopupButton.style.display = ldcTopupEnabled ? 'block' : 'none';
         convertButton.style.display = conversion && isHelper ? 'block' : 'none';
         convertButton.disabled = creditConversionBusy || !canConvert;
         convertButton.innerText = conversionUsed ? '本月已转换' : creditConversionBusy ? '正在转换…' : 'credit 转 rcredit';
@@ -5215,6 +5330,7 @@
             ${hasSources ? `<div class="helper-balance-card${cardWidth(topupCredits)}"><span>充值 credit</span><strong>${amount(topupCredits)}</strong><small>${paused ? '已暂停使用，余额保留' : '互助及赠送余额不足时使用'}</small></div>` : ''}
             ${giftCredits > 0 ? `<div class="helper-balance-card${cardWidth(giftCredits)}"><span>赠送 credit</span><strong>${amount(giftCredits)}</strong><small>CDK / 活动空投，不可暂停</small></div>` : ''}
             <div class="helper-balance-card${cardWidth(rcredits)}"><span>rcredit</span><strong>${amount(rcredits)}</strong><small>可随时申请提现为 LDC</small></div>
+            <div class="helper-balance-card"><span>LDC 钱包</span><strong>${(participant && participant.ldcBalance) || '0'}</strong><small>用于图文库等付费功能，不可提现</small></div>
             <p class="helper-wallet-total">credit 总余额 ${amount(credits)} · 当前可用于互助 ${amount(spendableCredits)}${conversion && isHelper ? `<br>本月转换：${conversionUsed ? `已转换 ${amount(conversion.convertedCredits)} credit` : `最多 ${amount(maxConvertible)} credit（每月一次）`}` : ''}${reserved > 0 ? `<br>提现冻结 ${amount(reserved)} rcredit` : ''}${!isHelper && (rcredits > 0 || credits > 0) ? '<br>只有有效 Helper 才能转换 credit 或提现 rcredit。' : ''}</p>
         `;
         const controls = document.getElementById('wallet-credit-controls');
@@ -5339,7 +5455,27 @@
         };
     }
 
-    async function startCreditTopup() {
+    async function startLdcWalletTopup() {
+        const config = economyState && economyState.ldcTopup;
+        if (!config || !config.enabled) return alert(getErrorText('ldc_topup_disabled'));
+        const amountLdc = window.prompt(
+            `输入充值到 LDC 钱包的金额（${config.minAmountLdc}-${config.maxAmountLdc} LDC）\n1:1 到账，用于图文库等付费功能，不可提现，也不会变成 credit。\n当前余额：${(currentParticipantState && currentParticipantState.ldcBalance) || (currentUserState && currentUserState.ldcBalance) || '0'} LDC`,
+            config.minAmountLdc,
+        );
+        if (amountLdc === null) return;
+        const amount = Number(amountLdc);
+        if (!Number.isFinite(amount) || amount <= 0) return alert(getErrorText('invalid_topup_amount'));
+        if (!window.confirm(`支付 ${amountLdc} LDC，到账 ${amountLdc} LDC 钱包余额。继续吗？`)) return;
+        const result = await callAPI('POST', '/wallet/topups', { amountLdc: String(amountLdc), asset: 'ldc' });
+        if (!result || isApiErrorPayload(result)) {
+            return alert(getPayloadErrorText(result, 'payment_create_failed'));
+        }
+        if (!result.paymentUrl) return alert('订单已创建，但支付链接暂不可用，请稍后重试。');
+        window.location.href = result.paymentUrl;
+    }
+
+    async function startCreditTopup(asset = 'credit') {
+        if (asset === 'ldc') return startLdcWalletTopup();
         const config = economyState && economyState.topup;
         if (!config || !config.enabled) return alert(getErrorText('credit_topup_disabled'));
         if (!isCurrentUserHelper() && !(currentParticipantState && currentParticipantState.music_id)) {
@@ -5465,7 +5601,9 @@
         }
         cleanLoginParams();
         if (result && result.order && result.order.status === 'paid') {
-            alert(`充值成功，${result.order.creditAmount} credit 已到账。`);
+            alert(result.order.targetAsset === 'ldc'
+                ? `充值成功，${result.order.amountLdc} LDC 已存入钱包。`
+                : `充值成功，${result.order.creditAmount} credit 已到账。`);
             await refreshMe();
         } else if (result && result.order) {
             alert(`充值订单当前状态：${result.order.status}。稍后可重新打开面板刷新。`);
