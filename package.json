@@ -4,8 +4,9 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "build": "node build-userscript.mjs",
-    "build:check": "node build-userscript.mjs --check"
+    "build": "npm run build:core && node build-userscript.mjs",
+    "build:check": "node build-userscript.mjs --check",
+    "build:core": "node scripts/embed-core.mjs"
   },
   "devDependencies": {
     "javascript-obfuscator": "^4.1.1",

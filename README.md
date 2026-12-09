@@ -89,26 +89,35 @@ paying-link expiry never prove that an existing payment was unpaid.
 
 `互助脚本.user.js` is the public userscript distributed to general users.
 
-## Obfuscated build (local only)
+## WASM protocol core (local build)
 
-`npm install && npm run build` produces `dist/互助脚本.user.js`: the same
-metadata block plus terser-minified and `javascript-obfuscator`-processed code
-(hex identifiers, base64/rc4 string array, light control-flow flattening).
-`npm run build:check` only validates that the generated script still parses.
-`dist/` and `node_modules/` are git-ignored.
+The browser-facing part of the NetEase XEAPI/WEAPI protocol is compiled from
+Rust in `wasm-core/` and embedded into the userscript as a base64 binary:
 
-Limitations that matter before adopting it:
+- `npm run build:core` compiles `wasm-core` for `wasm32-unknown-unknown` and
+  rewrites `const XEAPI_CORE_WASM_BASE64` in `互助脚本.user.js`.
+- The userscript no longer contains the C/S/R envelope construction, the
+  X25519/AES-GCM session encoding, the response decryption loop, or the
+  WEAPI double-CBC/RSA encoder. It only calls `xeapi_encode`,
+  `xeapi_decrypt` and `weapi_encode` on the binary.
+- Rules and secrets that must stay private (entitlement, paid draws, pricing,
+  content selection, charging) remain server-side in the Worker. The client is
+  never authoritative for those decisions.
+- `npm run build` additionally produces `dist/互助脚本.user.js` with terser and
+  javascript-obfuscator applied to the JS glue; the binary blob is excluded from
+  obfuscation and re-inserted verbatim. `dist/` and `node_modules/` are ignored.
 
-- Greasy Fork rejects obfuscated scripts, so this build cannot be published to
-  the current `update.greasyfork.org` channel. Using it requires self-hosting
-  the file and changing `@updateURL` / `@downloadURL` plus
-  `USERSCRIPT_UPDATE_URL` in the Worker.
-- Obfuscation raises the reading and patching cost; it cannot hide logic from a
-  determined user. Keys compiled into the script remain extractable at runtime,
-  and a bundled WASM module would not change that.
-- Server-side checks (Helper entitlement, paid draws, LDC charging, R2 access)
-  stay authoritative; the client is never trusted for those decisions.
+Honest limits:
 
+- A WASM binary is not "unreadable source": it can be downloaded, decompiled and
+  observed at runtime. It raises the cost substantially but does not make the
+  logic impossible to recover.
+- The `bsr/sk/get` handshake (HMAC signature, static-key decryption) is still in
+  the userscript. Its constants are NetEase protocol values, not user data.
+- Greasy Fork rejects obfuscated scripts, so the obfuscated build needs
+  self-hosting (`@updateURL` / `@downloadURL` and `USERSCRIPT_UPDATE_URL`). The
+  pure WASM change itself does not require obfuscation.
+- Absolute secrecy is only possible for code that never leaves the server.
 ## Musician VIP prerequisites (local integration, not released)
 
 The existing userscript includes a **黑胶任务** tab; there is no second

@@ -17,7 +17,11 @@ if (!headerMatch) {
   throw new Error("userscript metadata block not found");
 }
 const header = headerMatch[0];
-const body = source.slice(header.length);
+let body = source.slice(header.length);
+const coreMatch = body.match(/^    const XEAPI_CORE_WASM_BASE64 = '[^']*';\n/m);
+if (!coreMatch) throw new Error("XEAPI core constant not found");
+body = body.replace(coreMatch[0], "");
+const coreLine = coreMatch[0];
 const version = source.match(/\/\/ @version\s+([^\s]+)/)?.[1] || "";
 
 const minified = await minify(body, {
@@ -49,7 +53,7 @@ const obfuscated = JavaScriptObfuscator.obfuscate(minified.code, {
   simplify: true,
 }).getObfuscatedCode();
 
-const output = `${header}${obfuscated}\n`;
+const output = `${header}${coreLine}${obfuscated}\n`;
 new vm.Script(output, { filename: outputPath });
 
 if (checkOnly) {
