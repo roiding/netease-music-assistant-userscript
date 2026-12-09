@@ -89,6 +89,26 @@ paying-link expiry never prove that an existing payment was unpaid.
 
 `互助脚本.user.js` is the public userscript distributed to general users.
 
+## Obfuscated build (local only)
+
+`npm install && npm run build` produces `dist/互助脚本.user.js`: the same
+metadata block plus terser-minified and `javascript-obfuscator`-processed code
+(hex identifiers, base64/rc4 string array, light control-flow flattening).
+`npm run build:check` only validates that the generated script still parses.
+`dist/` and `node_modules/` are git-ignored.
+
+Limitations that matter before adopting it:
+
+- Greasy Fork rejects obfuscated scripts, so this build cannot be published to
+  the current `update.greasyfork.org` channel. Using it requires self-hosting
+  the file and changing `@updateURL` / `@downloadURL` plus
+  `USERSCRIPT_UPDATE_URL` in the Worker.
+- Obfuscation raises the reading and patching cost; it cannot hide logic from a
+  determined user. Keys compiled into the script remain extractable at runtime,
+  and a bundled WASM module would not change that.
+- Server-side checks (Helper entitlement, paid draws, LDC charging, R2 access)
+  stay authoritative; the client is never trusted for those decisions.
+
 ## Musician VIP prerequisites (local integration, not released)
 
 The existing userscript includes a **黑胶任务** tab; there is no second

@@ -1,0 +1,14 @@
+{
+  "name": "netease-music-helper-userscript",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "node build-userscript.mjs",
+    "build:check": "node build-userscript.mjs --check"
+  },
+  "devDependencies": {
+    "javascript-obfuscator": "^4.1.1",
+    "terser": "^5.36.0"
+  }
+}
