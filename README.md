@@ -281,7 +281,7 @@ stops rather than claiming success or retrying publication. Task credit still
 requires real-account verification. Automatic deletion and automatic WEAPI VIP
 claiming are implemented locally but still need a real logged-in browser
 verification; the claim path has only synthetic encryption/response tests. The
-local candidate is 4.12.10; the backend minimum is 4.12.10. These changes
+local candidate is 4.12.11; the backend minimum is 4.12.10. These changes
 have not been published to Greasy Fork or deployed to the Worker.
 
 ### Manual publishing and paid note library (4.12.0)
@@ -317,6 +317,11 @@ have not been published to Greasy Fork or deployed to the Worker.
   互助 tab if a saved tab is no longer allowed. The wallet stays visible to all
   logged-in users for credit top-up and balances. The tab bar is a flex row, so
   3/4 visible tabs share the width automatically.
+- 4.12.11 adds multi-image publishing (1–9 photos) with client-side Canvas
+  compression before upload/contribution, persistent offline catch-up for live
+  notices (`/api/notifications/notices`), R2 cleanup on rejected review items,
+  D1 draw indexing with once-daily failed-note replacement, and size-optimized
+  WASM (`opt-level = "z"`).
 
 ### Web publisher investigation
 

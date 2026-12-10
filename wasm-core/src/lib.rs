@@ -2,7 +2,7 @@ include!(concat!(env!("OUT_DIR"), "/constants.rs"));
 
 use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit, generic_array::GenericArray};
 use aes::{Aes128, Aes256};
-use aes_gcm::aead::{Aead, KeyInit as GcmKeyInit};
+use aes_gcm::aead::Aead;
 use aes_gcm::{Aes128Gcm, Nonce};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
@@ -266,12 +266,12 @@ pub extern "C" fn dealloc(pointer: *mut u8, len: usize) {
 
 #[no_mangle]
 pub extern "C" fn result_ptr() -> *const u8 {
-    unsafe { OUT.as_ptr() }
+    unsafe { (*std::ptr::addr_of!(OUT)).as_ptr() }
 }
 
 #[no_mangle]
 pub extern "C" fn result_len() -> usize {
-    unsafe { OUT.len() }
+    unsafe { (*std::ptr::addr_of!(OUT)).len() }
 }
 
 fn read_input(pointer: *const u8, len: usize) -> &'static [u8] {

@@ -7,7 +7,7 @@
 // @license      Copyright Netease Music Helper
 // @updateURL    https://netease-music-userscript.pages.dev/userscript/latest.user.js
 // @downloadURL  https://netease-music-userscript.pages.dev/userscript/latest.user.js
-// @require      https://netease-music-userscript.pages.dev/userscript/latest.user.js?v=4.12.10
+// @require      https://netease-music-userscript.pages.dev/userscript/latest.user.js?v=4.12.11
 // @match        *://music.163.com/*
 // @match        *://linux.do/latest*
 // @match        *://roiding.dpdns.org/register*
@@ -32,5 +32,5 @@
 // @connect      interface3.music.163.com
 // ==/UserScript==
 
-// 过渡版本：4.12.7。功能由 @require 指向的 Pages 正式版提供。
+// 过渡桥接脚本：功能由 @require 指向的 Pages 正式版提供。
 // 下一次 Tampermonkey 检查更新时会安装 Pages 上的独立版本。
