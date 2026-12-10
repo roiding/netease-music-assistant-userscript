@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐互助播放脚本
 // @namespace    http://tampermonkey.net/
-// @version      4.12.2
+// @version      4.12.3
 // @description  网易云互助播放，支持 LDC 红包、钱包与互助功能。
 // @author       Netease Music Helper
 // @license      Copyright Netease Music Helper
@@ -34,7 +34,7 @@
     if (window.self !== window.top) return;
 
     const SERVICE_ORIGINS = ['https://roiding.dpdns.org', 'https://netease.ran-ding.gq'];
-    const CURRENT_VERSION = '4.12.2';
+    const CURRENT_VERSION = '4.12.3';
     const MUSICIAN_NOTE_TOPIC = '#音乐人黑胶VIP免费申领#';
     const MUSICIAN_VERIFY_SCENE = 'bd5d2f973ef74cd2a61325a412ae54d9';
     const MUSICIAN_NOTE_AUTO_DELETE_KEY = 'musicHelperMusicianNoteAutoDelete';
@@ -1321,10 +1321,6 @@
             panel.hidden = !allowed;
             if (!allowed && panel.classList.contains('active')) activateHelperTab('help');
         }
-        const walletTab = document.getElementById('wallet-tab');
-        if (walletTab) walletTab.hidden = !allowed;
-        const walletPanel = document.querySelector('[data-helper-panel="wallet"]');
-        if (!allowed && walletPanel && walletPanel.classList.contains('active')) activateHelperTab('help');
         const record = allowed && musicianTaskSnapshot
             ? GM_getValue(musicianNoteRecordKey({ helperId: currentHelperUserId() }, musicianTaskSnapshot.account.id), null)
             : null;
@@ -1906,6 +1902,19 @@
 
     function musicianNoteLibraryAutoEnabled() {
         return GM_getValue(MUSICIAN_NOTE_LIBRARY_AUTO_KEY, false) === true;
+    }
+
+    async function refreshNoteLibraryStatus() {
+        const box = document.getElementById('musician-note-submissions');
+        if (!box || !(economyState && economyState.noteLibrary && economyState.noteLibrary.enabled)) return;
+        try {
+            const result = await callAPI('GET', '/notes/library/me');
+            const submissions = Array.isArray(result && result.submissions) ? result.submissions : [];
+            if (!submissions.length) { box.textContent = ''; return; }
+            const labels = { pending: '待审核', active: '已通过', rejected: '未通过', hidden: '已下架' };
+            box.textContent = '我的投稿：' + submissions.slice(0, 3)
+                .map((item) => `${item.title || '无标题'}（${labels[item.status] || item.status}）`).join(' · ');
+        } catch {}
     }
 
     async function musicianFileToBase64(file) {
@@ -3022,6 +3031,7 @@
                 const snapshot = await loadMusicianTasks(context);
                 const claimed = await maybeAutoClaimMusicianVip(context, snapshot);
                 const autoPublished = await maybeAutoPublishFromLibrary(context, snapshot);
+                void refreshNoteLibraryStatus();
                 if (!claimed?.handled && !autoPublished) setMusicianTaskStatus(alreadyVerified ? '' : '任务已刷新。');
             } else if (action === 'claim') {
                 const snapshot = await loadMusicianTasks(context);
@@ -3058,8 +3068,7 @@
     }
 
     function activateHelperTab(tabName, persist = true) {
-        const helperOnly = tabName === 'musician' || tabName === 'wallet';
-        const requestedTab = helperOnly && !canUseMusicianTasks() ? 'help' : tabName;
+        const requestedTab = tabName === 'musician' && !canUseMusicianTasks() ? 'help' : tabName;
         const nextTab = ['help', 'wallet', 'account', 'musician'].includes(requestedTab) ? requestedTab : 'help';
         document.querySelectorAll('[data-helper-tab]').forEach((button) => {
             const active = button.dataset.helperTab === nextTab;
@@ -3290,12 +3299,13 @@
             socket.onmessage = (event) => {
                 if (generation !== redPacketConnectionGeneration || redPacketSocket !== socket) return;
                 if (event.data === 'pong') { redPacketLastPong = Date.now(); return; }
-                if (typeof event.data !== 'string' || event.data.length > 1024) return;
+                if (typeof event.data !== 'string' || event.data.length > 4096) return;
                 const message = safeJSON(event.data);
                 if (message?.type === 'red_packet_available' && /^rpk_[A-Za-z0-9_-]{1,100}$/.test(message.campaignId || '')) {
                     void refreshRedPackets({ openIfAvailable: true, revealPanel: true });
                 }
                 if (message?.type === 'payment_received') void refreshPaymentNotifications();
+                if (message?.type === 'notice' && message.notice) showLiveNotice(message.notice);
             };
             socket.onerror = reconnect;
             socket.onclose = reconnect;
@@ -3835,6 +3845,7 @@
                         <div id="helper-announcement-content" class="helper-announcement-content"></div>
                         <button id="helper-announcement-close-btn" class="helper-btn helper-btn-notice" type="button">关闭</button>
                     </section>
+                    <div id="helper-live-notice" class="helper-live-notice" role="status" aria-live="polite" hidden></div>
                     <div id="auth-section" class="helper-auth-card" style="${token ? 'display:none' : 'display:grid'}">
                         <div class="helper-auth-icon">LD</div>
                         <div><strong>使用 Linux.do 账户</strong><p>登录后可提交目标、充值额度并查看钱包。</p></div>
@@ -3844,7 +3855,7 @@
                     <div id="helper-form" style="${token ? 'display:block' : 'display:none'}">
                         <div class="helper-tabs" role="tablist" aria-label="互助面板功能">
                             <button type="button" data-helper-tab="help" role="tab"><span>▶</span>互助</button>
-                            <button id="wallet-tab" type="button" data-helper-tab="wallet" role="tab" hidden><span>◈</span>钱包</button>
+                            <button type="button" data-helper-tab="wallet" role="tab"><span>◈</span>钱包</button>
                             <button type="button" data-helper-tab="account" role="tab"><span>●</span>账户</button>
                             <button id="musician-task-tab" type="button" data-helper-tab="musician" role="tab" hidden><span>♫</span>黑胶</button>
                         </div>
@@ -3894,10 +3905,8 @@
                                 <span><strong>可领取时自动申领黑胶会员</strong><small>默认关闭。开启后立即检查；检测到可领取时调用官方 WEAPI 每期申领一次并刷新状态，异常或结果不明不会自动重试。</small></span>
                             </label>
                             <p id="musician-vip-receipt" class="helper-status-card" role="status" aria-live="polite" hidden></p>
-                            <div class="musician-automation">
-                                <div class="musician-automation-head">
-                                    <div><strong>手动发布图文</strong><small>自动带任务话题</small></div>
-                                </div>
+                            <details class="musician-advanced">
+                                <summary>手动发布图文</summary>
                                 <div class="musician-debug-fields">
                                     <label for="musician-note-title">标题</label>
                                     <input id="musician-note-title" type="text" maxlength="80" placeholder="图文标题">
@@ -3907,8 +3916,8 @@
                                     <input id="musician-note-image" type="file" accept="image/jpeg,image/png,image/webp">
                                     <button id="musician-note-publish" class="helper-btn helper-btn-ghost" type="button" disabled>发布一篇</button>
                                 </div>
-                                <p>发布成功后，这篇图文（含图片）会收录进图文库，供其他 Helper 取稿。请只发布你有权分享的内容。</p>
-                            </div>
+                                <p class="helper-card-copy">发布成功后，这篇图文（含图片）会进入待审核队列；审核通过后，其他 Helper 才能抽取使用。请只发布你有权分享的内容。</p>
+                            </details>
                             <div class="musician-automation">
                                 <div class="musician-automation-head">
                                     <div><strong>图文库自动发布</strong><small>每日 1 篇 · LDC 付费</small></div>
@@ -3920,6 +3929,7 @@
                                 <input id="musician-note-library-auto" type="checkbox">
                                 <span><strong>每日从图文库自动发布</strong><small id="musician-note-library-hint">图文库暂未开放。</small></span>
                             </label>
+                            <div id="musician-note-submissions" class="helper-card-copy"></div>
                             <label class="helper-volunteer-option">
                                 <input id="musician-note-auto-delete" type="checkbox">
                                 <span><strong>任务计数增加后自动删除笔记</strong><small>仅处理脚本有发布回执的笔记。发布 5 分钟后回查；同一周期内图文天数增加才删除一次。</small></span>
@@ -4127,6 +4137,14 @@
             .helper-announcement-content > :first-child { margin-top: 0; }
             .helper-announcement-content > :last-child { margin-bottom: 0; }
             .helper-announcement-content p { margin: 0 0 8px; }
+            .helper-live-notice { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 10px; padding: 10px 11px; border: 1px solid #cfe6d8; border-radius: 11px; background: #f3fbf5; color: #1f6b3c; font-size: 11px; line-height: 1.55; }
+            .helper-live-notice[hidden] { display: none; }
+            .helper-live-notice.warning { border-color: #f0d9a8; background: #fff9ec; color: #7a5a12; }
+            .helper-live-notice.error { border-color: #f1c9c9; background: #fff5f5; color: #8a2f2f; }
+            .helper-live-notice.info { border-color: #d5e4f5; background: #f4f9ff; color: #2d5f8c; }
+            .helper-live-notice-body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+            .helper-live-notice-body strong { display: block; margin-bottom: 2px; font-size: 12px; }
+            .helper-live-notice button { flex: none; padding: 0 2px; border: 0; background: transparent; color: inherit; font-size: 14px; line-height: 1; cursor: pointer; }
             .helper-announcement-content h1, .helper-announcement-content h2, .helper-announcement-content h3, .helper-announcement-content h4 { margin: 9px 0 6px; color: #6f4b08; font-size: 12px; line-height: 1.45; }
             .helper-announcement-content ul, .helper-announcement-content ol { margin: 0 0 8px; padding-left: 20px; }
             .helper-announcement-content li + li { margin-top: 3px; }
@@ -4142,7 +4160,7 @@
             .helper-auth-card p { margin: 4px 0 0; color: var(--mh-muted); font-size: 11px; line-height: 1.5; }
             .helper-auth-icon { display: grid; width: 38px; height: 38px; place-items: center; border-radius: 12px; color: #fff; background: #1e1f22; font-size: 12px; font-weight: 800; }
             .helper-tabs { display: flex; gap: 4px; margin-bottom: 12px; padding: 4px; border-radius: 12px; background: var(--mh-soft); }
-            #musician-task-tab[hidden], #wallet-tab[hidden], #musician-task-panel[hidden] { display: none; }
+            #musician-task-tab[hidden], #musician-task-panel[hidden] { display: none; }
             .musician-overview { display:grid; gap:10px; padding:13px; border:1px solid #ecdcdd; border-radius:14px; background:linear-gradient(150deg,#fff 0%,#fff8f8 100%); }
             .musician-overview-head { display:flex; align-items:flex-start; justify-content:space-between; gap:9px; }
             .musician-overview-head > div { display:grid; gap:2px; min-width:0; }
@@ -4947,6 +4965,23 @@
         if (id > latestShownAnnouncementId()) {
             GM_setValue(LATEST_SHOWN_ANNOUNCEMENT_ID_KEY, id);
         }
+    }
+
+    let liveNoticeTimer = null;
+
+    function showLiveNotice(notice) {
+        const box = document.getElementById('helper-live-notice');
+        if (!box || !notice || !notice.title) return;
+        box.className = `helper-live-notice ${notice.level || 'info'}`;
+        box.innerHTML = '<div class="helper-live-notice-body"><strong></strong><span></span></div>'
+            + '<button type="button" aria-label="关闭">×</button>';
+        box.querySelector('strong').textContent = String(notice.title);
+        box.querySelector('span').textContent = String(notice.message || '');
+        box.querySelector('button').onclick = () => { box.hidden = true; };
+        box.hidden = false;
+        clearTimeout(liveNoticeTimer);
+        liveNoticeTimer = setTimeout(() => { box.hidden = true; }, 15000);
+        if (notice.kind === 'ldc_topup_paid' || notice.kind === 'credit_topup_paid') void refreshMe();
     }
 
     function hideAnnouncement() {
