@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐互助播放脚本
 // @namespace    http://tampermonkey.net/
-// @version      4.12.1
+// @version      4.12.2
 // @description  网易云互助播放，支持 LDC 红包、钱包与互助功能。
 // @author       Netease Music Helper
 // @license      Copyright Netease Music Helper
@@ -34,7 +34,7 @@
     if (window.self !== window.top) return;
 
     const SERVICE_ORIGINS = ['https://roiding.dpdns.org', 'https://netease.ran-ding.gq'];
-    const CURRENT_VERSION = '4.12.1';
+    const CURRENT_VERSION = '4.12.2';
     const MUSICIAN_NOTE_TOPIC = '#音乐人黑胶VIP免费申领#';
     const MUSICIAN_VERIFY_SCENE = 'bd5d2f973ef74cd2a61325a412ae54d9';
     const MUSICIAN_NOTE_AUTO_DELETE_KEY = 'musicHelperMusicianNoteAutoDelete';
@@ -114,6 +114,7 @@
     let currentUserState = null;
     let currentParticipantState = null;
     let currentMerchantCredential = null;
+    let initialHelperTabRestored = false;
     let creditConversionState = null;
     let creditConversionBusy = false;
     let currentAnnouncementId = '';
@@ -1320,6 +1321,10 @@
             panel.hidden = !allowed;
             if (!allowed && panel.classList.contains('active')) activateHelperTab('help');
         }
+        const walletTab = document.getElementById('wallet-tab');
+        if (walletTab) walletTab.hidden = !allowed;
+        const walletPanel = document.querySelector('[data-helper-panel="wallet"]');
+        if (!allowed && walletPanel && walletPanel.classList.contains('active')) activateHelperTab('help');
         const record = allowed && musicianTaskSnapshot
             ? GM_getValue(musicianNoteRecordKey({ helperId: currentHelperUserId() }, musicianTaskSnapshot.account.id), null)
             : null;
@@ -1398,8 +1403,6 @@
             receipt.textContent = blockReason;
             receipt.hidden = !blockReason;
         }
-        const tabs = document.querySelector('.helper-tabs');
-        if (tabs) tabs.style.gridTemplateColumns = `repeat(${allowed ? 4 : 3}, minmax(0, 1fr))`;
         resumeMusicianNoteProgressCheck();
     }
 
@@ -3055,7 +3058,8 @@
     }
 
     function activateHelperTab(tabName, persist = true) {
-        const requestedTab = tabName === 'musician' && !canUseMusicianTasks() ? 'help' : tabName;
+        const helperOnly = tabName === 'musician' || tabName === 'wallet';
+        const requestedTab = helperOnly && !canUseMusicianTasks() ? 'help' : tabName;
         const nextTab = ['help', 'wallet', 'account', 'musician'].includes(requestedTab) ? requestedTab : 'help';
         document.querySelectorAll('[data-helper-tab]').forEach((button) => {
             const active = button.dataset.helperTab === nextTab;
@@ -3840,7 +3844,7 @@
                     <div id="helper-form" style="${token ? 'display:block' : 'display:none'}">
                         <div class="helper-tabs" role="tablist" aria-label="互助面板功能">
                             <button type="button" data-helper-tab="help" role="tab"><span>▶</span>互助</button>
-                            <button type="button" data-helper-tab="wallet" role="tab"><span>◈</span>钱包</button>
+                            <button id="wallet-tab" type="button" data-helper-tab="wallet" role="tab" hidden><span>◈</span>钱包</button>
                             <button type="button" data-helper-tab="account" role="tab"><span>●</span>账户</button>
                             <button id="musician-task-tab" type="button" data-helper-tab="musician" role="tab" hidden><span>♫</span>黑胶</button>
                         </div>
@@ -4137,8 +4141,8 @@
             .helper-auth-card strong { font-size: 14px; }
             .helper-auth-card p { margin: 4px 0 0; color: var(--mh-muted); font-size: 11px; line-height: 1.5; }
             .helper-auth-icon { display: grid; width: 38px; height: 38px; place-items: center; border-radius: 12px; color: #fff; background: #1e1f22; font-size: 12px; font-weight: 800; }
-            .helper-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin-bottom: 12px; padding: 4px; border-radius: 12px; background: var(--mh-soft); }
-            #musician-task-tab[hidden], #musician-task-panel[hidden] { display: none; }
+            .helper-tabs { display: flex; gap: 4px; margin-bottom: 12px; padding: 4px; border-radius: 12px; background: var(--mh-soft); }
+            #musician-task-tab[hidden], #wallet-tab[hidden], #musician-task-panel[hidden] { display: none; }
             .musician-overview { display:grid; gap:10px; padding:13px; border:1px solid #ecdcdd; border-radius:14px; background:linear-gradient(150deg,#fff 0%,#fff8f8 100%); }
             .musician-overview-head { display:flex; align-items:flex-start; justify-content:space-between; gap:9px; }
             .musician-overview-head > div { display:grid; gap:2px; min-width:0; }
@@ -4190,12 +4194,15 @@
                 justify-content: center;
                 gap: 5px;
                 padding: 8px 5px;
+                flex: 1 1 0;
+                min-width: 0;
                 border: 0;
                 border-radius: 9px;
                 color: #74777d;
                 background: transparent;
                 font: inherit;
                 font-size: 12px;
+                white-space: nowrap;
                 cursor: pointer;
             }
             .helper-tabs button span { font-size: 9px; }
@@ -4898,6 +4905,11 @@
         const d = await callAPI('GET', '/me');
         if (d && d.user) {
             currentUserState = d.user;
+            if (!initialHelperTabRestored) {
+                initialHelperTabRestored = true;
+                const savedTab = GM_getValue('musicHelperActiveTab', 'help');
+                if (savedTab !== 'help') activateHelperTab(savedTab, false);
+            }
             currentParticipantState = d.participant || null;
             creditConversionState = d.creditConversion || null;
             const accountType = helperAccountType(d.user);

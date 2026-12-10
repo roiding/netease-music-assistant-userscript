@@ -281,7 +281,7 @@ stops rather than claiming success or retrying publication. Task credit still
 requires real-account verification. Automatic deletion and automatic WEAPI VIP
 claiming are implemented locally but still need a real logged-in browser
 verification; the claim path has only synthetic encryption/response tests. The
-local candidate is 4.12.0; the backend minimum remains 4.11.7. These changes
+local candidate is 4.12.2; the backend minimum remains 4.11.7. These changes
 have not been published to Greasy Fork or deployed to the Worker.
 
 ### Manual publishing and paid note library (4.12.0)
@@ -305,6 +305,9 @@ have not been published to Greasy Fork or deployed to the Worker.
 - Contribution and draw errors never retry automatically.
   `insufficient_ldc_balance`, `note_library_empty`, `note_image_too_large` and
   `note_contribution_limit` are surfaced as plain messages.
+- 4.12.2 hides both the **钱包** and **黑胶** tabs from non-Helpers and falls
+  back to the 互助 tab if a saved tab is no longer allowed. The tab bar is a
+  flex row, so 2/3/4 visible tabs share the width automatically.
 
 ### Web publisher investigation
 
