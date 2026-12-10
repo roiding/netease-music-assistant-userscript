@@ -6,7 +6,8 @@
   "scripts": {
     "build": "npm run build:core && node build-userscript.mjs",
     "build:check": "node build-userscript.mjs --check",
-    "build:core": "node scripts/embed-core.mjs"
+    "build:core": "node scripts/embed-core.mjs",
+    "build:pages": "npm run build && node scripts/build-pages.mjs"
   },
   "devDependencies": {
     "javascript-obfuscator": "^4.1.1",

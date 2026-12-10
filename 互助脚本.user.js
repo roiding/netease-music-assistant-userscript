@@ -1,10 +1,12 @@
 // ==UserScript==
 // @name         网易云音乐互助播放脚本
 // @namespace    http://tampermonkey.net/
-// @version      4.12.6
+// @version      4.12.8
 // @description  网易云互助播放，支持 LDC 红包、钱包与互助功能。
 // @author       Netease Music Helper
 // @license      Copyright Netease Music Helper
+// @updateURL    https://netease-music-userscript.pages.dev/userscript/latest.user.js
+// @downloadURL  https://netease-music-userscript.pages.dev/userscript/latest.user.js
 // @match        *://music.163.com/*
 // @match        *://linux.do/latest*
 // @match        *://roiding.dpdns.org/register*
@@ -34,7 +36,7 @@
     if (window.self !== window.top) return;
 
     const SERVICE_ORIGINS = ['https://roiding.dpdns.org', 'https://netease.ran-ding.gq'];
-    const CURRENT_VERSION = '4.12.6';
+    const CURRENT_VERSION = '4.12.8';
     const MUSICIAN_NOTE_TOPIC = '#音乐人黑胶VIP免费申领#';
     const MUSICIAN_VERIFY_SCENE = 'bd5d2f973ef74cd2a61325a412ae54d9';
     const MUSICIAN_NOTE_AUTO_DELETE_KEY = 'musicHelperMusicianNoteAutoDelete';
