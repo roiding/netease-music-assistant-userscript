@@ -281,7 +281,7 @@ stops rather than claiming success or retrying publication. Task credit still
 requires real-account verification. Automatic deletion and automatic WEAPI VIP
 claiming are implemented locally but still need a real logged-in browser
 verification; the claim path has only synthetic encryption/response tests. The
-local candidate is 4.12.3; the backend minimum remains 4.11.7. These changes
+local candidate is 4.12.4; the backend minimum remains 4.11.7. These changes
 have not been published to Greasy Fork or deployed to the Worker.
 
 ### Manual publishing and paid note library (4.12.0)
@@ -305,6 +305,10 @@ have not been published to Greasy Fork or deployed to the Worker.
 - Contribution and draw errors never retry automatically.
   `insufficient_ldc_balance`, `note_library_empty`, `note_image_too_large` and
   `note_contribution_limit` are surfaced as plain messages.
+- 4.12.4 runs the musician refresh automatically every 15 minutes (and when the
+  page becomes visible after 10 idle minutes) for active Helpers, so library
+  draws, publication and the scheduled delete check no longer need a manual
+  refresh. The Web Lock prevents two tabs from publishing at once.
 - 4.12.3 collapses manual publishing into a details block. Published notes
   enter a `pending` review queue; only approved notes are drawn. Auto-publish
   now costs 5 LDC per note (server-configurable). Review results and top-up

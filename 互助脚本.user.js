@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐互助播放脚本
 // @namespace    http://tampermonkey.net/
-// @version      4.12.3
+// @version      4.12.4
 // @description  网易云互助播放，支持 LDC 红包、钱包与互助功能。
 // @author       Netease Music Helper
 // @license      Copyright Netease Music Helper
@@ -34,11 +34,14 @@
     if (window.self !== window.top) return;
 
     const SERVICE_ORIGINS = ['https://roiding.dpdns.org', 'https://netease.ran-ding.gq'];
-    const CURRENT_VERSION = '4.12.3';
+    const CURRENT_VERSION = '4.12.4';
     const MUSICIAN_NOTE_TOPIC = '#音乐人黑胶VIP免费申领#';
     const MUSICIAN_VERIFY_SCENE = 'bd5d2f973ef74cd2a61325a412ae54d9';
     const MUSICIAN_NOTE_AUTO_DELETE_KEY = 'musicHelperMusicianNoteAutoDelete';
     const MUSICIAN_NOTE_LIBRARY_AUTO_KEY = 'musicHelperMusicianNoteLibraryAuto';
+    const MUSICIAN_AUTO_SYNC_INTERVAL_MS = 15 * 60 * 1000;
+    const MUSICIAN_AUTO_SYNC_STALE_MS = 10 * 60 * 1000;
+    const MUSICIAN_AUTO_SYNC_LOCK = 'music-helper-musician-auto-sync';
     const MUSICIAN_VIP_AUTO_CLAIM_KEY = 'musicHelperMusicianVipAutoClaim';
     const MUSICIAN_VIP_CLAIM_LOCK = 'music-helper-musician-vip-claim';
     const MUSICIAN_VIP_GET_PATH = '/api/nmusician/workbench/special/right/vip/get';
@@ -157,6 +160,9 @@
     let musicianNoteProgressBusy = false;
     let musicianXeapiKeyCache = null;
     let musicianXeapiDeviceId = '';
+    let musicianAutoSyncTimer = null;
+    let musicianAutoSyncRunning = false;
+    let musicianLastAutoSyncAt = 0;
 
     const TAB_INSTANCE_ID = getOrCreateTabInstanceId();
 
@@ -1386,7 +1392,7 @@
         const libraryHint = document.getElementById('musician-note-library-hint');
         if (libraryHint) {
             libraryHint.textContent = libraryConfig && libraryConfig.enabled
-                ? `默认关闭。每天最多领取 1 篇，扣 ${libraryConfig.drawPriceLdc} LDC（钱包余额 ${(currentUserState && currentUserState.ldcBalance) || '0'} LDC）；同日重复领取不再扣费，发布失败或结果不明不会自动重发。`
+                ? `默认关闭。开启后每 15 分钟自动检查并发布，无需手动刷新；每天最多领取 1 篇，扣 ${libraryConfig.drawPriceLdc} LDC（钱包余额 ${(currentUserState && currentUserState.ldcBalance) || '0'} LDC）；同日重复领取不再扣费，发布失败或结果不明不会自动重发。`
                 : '图文库暂未开放。';
         }
         const resolveButton = document.getElementById('musician-note-resolve');
@@ -1400,6 +1406,32 @@
             receipt.hidden = !blockReason;
         }
         resumeMusicianNoteProgressCheck();
+    }
+
+    function startMusicianAutoSync() {
+        if (musicianAutoSyncTimer) return;
+        musicianAutoSyncTimer = setInterval(() => { void runMusicianAutoSync(); }, MUSICIAN_AUTO_SYNC_INTERVAL_MS);
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible'
+                && Date.now() - musicianLastAutoSyncAt >= MUSICIAN_AUTO_SYNC_STALE_MS) void runMusicianAutoSync();
+        });
+    }
+
+    async function runMusicianAutoSync() {
+        if (musicianAutoSyncRunning || musicianTaskBusy) return;
+        if (upgradeRequired || !GM_getValue(TOKEN_KEY, '') || !canUseMusicianTasks()) return;
+        if (!navigator.locks?.request) return;
+        musicianAutoSyncRunning = true;
+        try {
+            await navigator.locks.request(MUSICIAN_AUTO_SYNC_LOCK, { ifAvailable: true }, async (lock) => {
+                if (!lock || musicianTaskBusy) return;
+                musicianLastAutoSyncAt = Date.now();
+                await runMusicianTaskAction('refresh', currentUserState, { silent: true });
+            });
+        } catch {
+        } finally {
+            musicianAutoSyncRunning = false;
+        }
     }
 
     function refreshMusicianTasksOnLoad(verifiedUser) {
@@ -3009,7 +3041,8 @@
         }
     }
 
-    async function runMusicianTaskAction(action, verifiedUser = null) {
+    async function runMusicianTaskAction(action, verifiedUser = null, options = {}) {
+        const silent = options.silent === true;
         if (musicianTaskBusy) return;
         updateMusicianTaskAccess();
         if (!canUseMusicianTasks()) { setMusicianTaskStatus('仅有效且未受限的 Helper 可使用。'); return; }
@@ -3024,7 +3057,7 @@
             helperId: currentHelperUserId(), signal: musicianTaskController.signal };
         updateMusicianTaskAccess();
         const alreadyVerified = action === 'refresh' && verifiedUser === currentUserState;
-        setMusicianTaskStatus(alreadyVerified ? '正在读取网易云任务…' : '正在核验 Helper 资格…');
+        if (!silent) setMusicianTaskStatus(alreadyVerified ? '正在读取网易云任务…' : '正在核验 Helper 资格…');
         try {
             if (!alreadyVerified) await verifyMusicianHelper(context);
             if (action === 'refresh') {
@@ -3032,7 +3065,7 @@
                 const claimed = await maybeAutoClaimMusicianVip(context, snapshot);
                 const autoPublished = await maybeAutoPublishFromLibrary(context, snapshot);
                 void refreshNoteLibraryStatus();
-                if (!claimed?.handled && !autoPublished) setMusicianTaskStatus(alreadyVerified ? '' : '任务已刷新。');
+                if (!silent && !claimed?.handled && !autoPublished) setMusicianTaskStatus(alreadyVerified ? '' : '任务已刷新。');
             } else if (action === 'claim') {
                 const snapshot = await loadMusicianTasks(context);
                 if (!musicianVipClaimEligible(snapshot)) throw new Error('当前尚未满足黑胶会员申领条件（需为音乐人且平台返回可领取）。');
@@ -3059,7 +3092,7 @@
                 });
             }
         } catch (error) {
-            if (context.epoch === musicianTaskEpoch) setMusicianTaskStatus(error.message || '操作失败，未自动重试。');
+            if (!silent && context.epoch === musicianTaskEpoch) setMusicianTaskStatus(error.message || '操作失败，未自动重试。');
         } finally {
             musicianTaskBusy = false;
             musicianTaskController = null;
@@ -3932,7 +3965,7 @@
                             <div id="musician-note-submissions" class="helper-card-copy"></div>
                             <label class="helper-volunteer-option">
                                 <input id="musician-note-auto-delete" type="checkbox">
-                                <span><strong>任务计数增加后自动删除笔记</strong><small>仅处理脚本有发布回执的笔记。发布 5 分钟后回查；同一周期内图文天数增加才删除一次。</small></span>
+                                <span><strong>任务计数增加后自动删除笔记</strong><small>仅处理脚本有发布回执的笔记。发布 5 分钟后自动回查；同一周期内图文天数增加才删除一次，无需手动操作。</small></span>
                             </label>
                             <p id="musician-note-receipt" class="helper-status-card" role="status" aria-live="polite" hidden></p>
                             <div id="musician-note-official" class="musician-automation" hidden>
@@ -4938,6 +4971,7 @@
             currentMerchantCredential = d.merchantCredential || { bound: false };
             document.getElementById('red-packets-open').hidden = false;
             updatePrimaryAction();
+            if (canUseMusicianTasks()) startMusicianAutoSync();
             void refreshMusicianTasksOnLoad(d.user);
             updateParticipantInfo(d.participant);
             updateVolunteerModeUI();
