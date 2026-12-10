@@ -1,13 +1,13 @@
 // ==UserScript==
 // @name         网易云音乐互助播放脚本
 // @namespace    http://tampermonkey.net/
-// @version      4.12.7
+// @version      4.12.9
 // @description  网易云互助播放，支持 LDC 红包、钱包与互助功能。
 // @author       Netease Music Helper
 // @license      Copyright Netease Music Helper
 // @updateURL    https://netease-music-userscript.pages.dev/userscript/latest.user.js
 // @downloadURL  https://netease-music-userscript.pages.dev/userscript/latest.user.js
-// @require      https://netease-music-userscript.pages.dev/userscript/latest.user.js?v=4.12.8
+// @require      https://netease-music-userscript.pages.dev/userscript/latest.user.js?v=4.12.10
 // @match        *://music.163.com/*
 // @match        *://linux.do/latest*
 // @match        *://roiding.dpdns.org/register*

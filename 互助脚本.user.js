@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐互助播放脚本
 // @namespace    http://tampermonkey.net/
-// @version      4.12.9
+// @version      4.12.10
 // @description  网易云互助播放，支持 LDC 红包、钱包与互助功能。
 // @author       Netease Music Helper
 // @license      Copyright Netease Music Helper
@@ -36,7 +36,7 @@
     if (window.self !== window.top) return;
 
     const SERVICE_ORIGINS = ['https://roiding.dpdns.org', 'https://netease.ran-ding.gq'];
-    const CURRENT_VERSION = '4.12.9';
+    const CURRENT_VERSION = '4.12.10';
     const MUSICIAN_NOTE_TOPIC = '#音乐人黑胶VIP免费申领#';
     const MUSICIAN_VERIFY_SCENE = 'bd5d2f973ef74cd2a61325a412ae54d9';
     const MUSICIAN_NOTE_AUTO_DELETE_KEY = 'musicHelperMusicianNoteAutoDelete';
@@ -1391,6 +1391,10 @@
             libraryAuto.disabled = !allowed || !(libraryConfig && libraryConfig.enabled);
             libraryAuto.checked = musicianNoteLibraryAutoEnabled();
         }
+        const librarySection = document.getElementById('musician-note-library-section');
+        if (librarySection) {
+            librarySection.hidden = !(libraryConfig && libraryConfig.enabled && libraryConfig.drawOpen === true);
+        }
         const libraryHint = document.getElementById('musician-note-library-hint');
         if (libraryHint) {
             libraryHint.textContent = libraryConfig && libraryConfig.enabled
@@ -1975,7 +1979,9 @@
     }
 
     async function maybeAutoPublishFromLibrary(context, snapshot) {
-        if (!musicianNoteLibraryAutoEnabled() || !(economyState && economyState.noteLibrary && economyState.noteLibrary.enabled)) return false;
+        if (!musicianNoteLibraryAutoEnabled()
+            || !(economyState && economyState.noteLibrary && economyState.noteLibrary.enabled)
+            || economyState.noteLibrary.drawOpen !== true) return false;
         const task = musicianNotebookProgress(snapshot);
         if (!snapshot?.info?.isMusician || !task || task.done) return false;
         const record = GM_getValue(musicianNoteRecordKey(context, snapshot.account.id), null);
@@ -3958,6 +3964,7 @@
                                 </div>
                                 <p class="helper-card-copy">发布成功后，这篇图文（含图片）会进入待审核队列；审核通过后，其他 Helper 才能抽取使用。请只发布你有权分享的内容。</p>
                             </details>
+                            <div id="musician-note-library-section" hidden>
                             <div class="musician-automation">
                                 <div class="musician-automation-head">
                                     <div><strong>图文库自动发布</strong><small>每日 1 篇 · LDC 付费</small></div>
@@ -3970,6 +3977,7 @@
                                 <span><strong>每日从图文库自动发布</strong><small id="musician-note-library-hint">图文库暂未开放。</small></span>
                             </label>
                             <div id="musician-note-submissions" class="helper-card-copy"></div>
+                            </div>
                             <label class="helper-volunteer-option">
                                 <input id="musician-note-auto-delete" type="checkbox">
                                 <span><strong>任务计数增加后自动删除笔记</strong><small>仅处理脚本有发布回执的笔记。发布 5 分钟后自动回查；同一周期内图文天数增加才删除一次，无需手动操作。</small></span>

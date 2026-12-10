@@ -281,7 +281,7 @@ stops rather than claiming success or retrying publication. Task credit still
 requires real-account verification. Automatic deletion and automatic WEAPI VIP
 claiming are implemented locally but still need a real logged-in browser
 verification; the claim path has only synthetic encryption/response tests. The
-local candidate is 4.12.4; the backend minimum remains 4.11.7. These changes
+local candidate is 4.12.10; the backend minimum is 4.12.10. These changes
 have not been published to Greasy Fork or deployed to the Worker.
 
 ### Manual publishing and paid note library (4.12.0)
