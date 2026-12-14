@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐互助播放脚本
 // @namespace    http://tampermonkey.net/
-// @version      4.12.11
+// @version      4.12.12
 // @description  网易云互助播放，支持 LDC 红包、钱包与互助功能。
 // @author       Netease Music Helper
 // @license      Copyright Netease Music Helper
@@ -36,7 +36,7 @@
     if (window.self !== window.top) return;
 
     const SERVICE_ORIGINS = ['https://roiding.dpdns.org', 'https://netease.ran-ding.gq'];
-    const CURRENT_VERSION = '4.12.11';
+    const CURRENT_VERSION = '4.12.12';
     const MUSICIAN_NOTE_TOPIC = '#音乐人黑胶VIP免费申领#';
     const MUSICIAN_NOTE_MAX_IMAGES = 9;
     const MUSICIAN_NOTE_COMPRESS_MAX_EDGE = 1440;
@@ -4174,9 +4174,10 @@
                                 <div id="helper-installment" class="helper-account-card" hidden>
                                     <strong>永久 Helper 分期付款</strong>
                                     <p id="helper-installment-note" class="helper-card-copy"></p>
-                                    <label class="helper-card-copy" for="helper-installment-amount">首期支付金额（LDC，可输入 0.01 至售价）</label>
-                                    <input id="helper-installment-amount" type="number" min="0.01" step="0.01" inputmode="decimal">
-                                    <button id="helper-installment-buy" class="helper-btn helper-btn-teal" type="button">创建分期并支付首期</button>
+                                    <label class="helper-card-copy" for="helper-installment-amount">本次支付金额（LDC）</label>
+                                    <input id="helper-installment-amount" type="number" min="0.01" step="0.01" inputmode="decimal" required>
+                                    <p id="helper-installment-preview" class="helper-card-copy" role="status"></p>
+                                    <button id="helper-installment-buy" class="helper-btn helper-btn-teal" type="button">确认本次付款</button>
                                 </div>
                                 <div id="helper-shop-plans"></div>
                                 <details class="helper-account-card"><summary>异常播放风险提示与使用承诺</summary>
@@ -4185,7 +4186,6 @@
                                 </details>
                                 <label class="helper-card-copy"><input id="helper-shop-consent" type="checkbox">我已阅读并理解风险，承诺仅限本人及亲友间学习交流，不用于刷量、商业推广或其他违规用途。</label>
                                 <div id="helper-shop-orders"></div>
-                                <div id="helper-installment-orders"></div>
                                 <a id="helper-cdk-link" target="_blank" rel="noopener noreferrer">已有 CDK？继续兑换</a>
                             </div>
                             <button id="logout-link" class="helper-btn helper-btn-ghost" type="button" style="display:${token ? 'block' : 'none'}">退出当前账户</button>
@@ -4586,6 +4586,7 @@
         document.getElementById('helper-shop-refresh').onclick = refreshHelperShop;
         document.getElementById('helper-permanent-sync').onclick = syncHelperPermanentPrice;
         document.getElementById('helper-installment-buy').onclick = buyHelperInstallment;
+        document.getElementById('helper-installment-amount').oninput = previewHelperInstallment;
         document.getElementById('helper-shop-plans').onclick = async (event) => {
             const button = event.target.closest('[data-helper-plan]');
             if (!button) return;
@@ -4680,15 +4681,19 @@
         updatePrimaryAction();
         const gate = result.registrationGate || {};
         const permanent = result.user.isRegistered && !result.user.helperExpiresAt;
-        const openOrder = result.orders.some((order) => ['pending', 'paid_review'].includes(order.status));
+        const openOrder = result.orders.find((order) => ['pending', 'paid_review'].includes(order.status));
+        const active = result.installment?.status === 'active';
+        if (active) helperPricingState = null;
         const dynamicPlan = result.plans.find((plan) => plan.id === 'permanent');
-        document.getElementById('helper-permanent-pricing').hidden = permanent || result.user.isHelperRestricted || !dynamicPlan || !dynamicPlan.enabled;
+        document.getElementById('helper-permanent-pricing').hidden = active || permanent || result.user.isHelperRestricted || !dynamicPlan || !dynamicPlan.enabled;
         document.getElementById('helper-permanent-pricing-note').innerText = result.pricing
             ? `今日基准价 ${result.pricing.baseMedianLdc} LDC。${result.pricing.profileNote}` : '永久资格需要同步 Linux.do 活跃度后计算售价。';
         document.getElementById('helper-permanent-sync').disabled = helperPricingBusy || openOrder || !result.pricingProbe;
-        helperShopMessage(gate.blocked ? (gate.reason || '当前暂停 LDC 购买') : '日卡、周卡、月卡叠加有效期，过期从付款时起算；永久覆盖且不降级。月卡仍按剩余天数计价。');
+        helperShopMessage(gate.blocked ? (gate.reason || '当前暂停 LDC 购买') : active
+            ? '分期不限次数，付款时间和金额由你决定。有效期已过时，从到账时开始计算。'
+            : '日卡、周卡、月卡叠加有效期，过期从付款时起算；永久覆盖且不降级。月卡仍按剩余天数计价。');
         document.getElementById('helper-shop-plans').innerHTML = result.plans.filter((plan) => {
-            return plan.enabled && (plan.inventoryMode !== 'limited' || Number(plan.stock || 0) > 0);
+            return !active && plan.enabled && (plan.inventoryMode !== 'limited' || Number(plan.stock || 0) > 0);
         }).map((plan) => {
             const disabled = gate.blocked || permanent || result.user.isHelperRestricted || openOrder || plan.requiresProfileSync;
             const stockText = plan.inventoryMode === 'limited' ? `活动剩余 ${plan.stock} 个` : '不限量';
@@ -4697,8 +4702,8 @@
                 : plan.durationText;
             if (plan.id === 'permanent') {
                 return `<div class="helper-account-card"><div class="helper-account-head"><strong>${escapeHtml(plan.label)}</strong><span>${plan.requiresProfileSync ? '同步后显示售价' : `${escapeHtml(plan.priceLdc)} LDC`}</span></div>
-                    <p>${escapeHtml(plan.durationText)}<br>支持分期：先付首期，余款按剩余金额逐次补付；未付清期间按已付比例获得限时资格。</p>
-                    <button class="helper-btn helper-btn-teal" type="button" data-helper-plan="${plan.id}" ${disabled ? 'disabled' : ''}>${permanent ? '已永久开通' : openOrder ? '请先处理已有订单' : plan.requiresProfileSync ? '请先同步永久售价' : '选择首期金额'}</button></div>`;
+                    <p>可一次付清，也可分多次支付。每次自选金额，到账后按月卡标准延长有效期，付清即转永久。</p>
+                    <button class="helper-btn helper-btn-teal" type="button" data-helper-plan="${plan.id}" ${disabled ? 'disabled' : ''}>${permanent ? '已永久开通' : openOrder ? '请先处理已有订单' : plan.requiresProfileSync ? '请先同步永久售价' : '填写付款金额'}</button></div>`;
             }
             return `<div class="helper-account-card"><div class="helper-account-head"><strong>${escapeHtml(plan.label)}</strong><span>${plan.requiresProfileSync ? '同步后显示售价' : `${escapeHtml(plan.priceLdc)} LDC`}</span></div>
                 <p>${escapeHtml(monthlyText)}<br>${escapeHtml(stockText)}</p>
@@ -4706,81 +4711,100 @@
         }).join('');
         const labels = { pending: '待付款 / 待确认', paid: '已开通', expired: '已关闭并释放库存', failed: '失败', paid_review: '已付款，待管理员核对或退款', refunded: '已记录外部退款' };
         document.getElementById('helper-shop-orders').innerHTML = result.orders.map((order) => `<div class="helper-account-card">
-            <strong>${escapeHtml(order.label)} · ${escapeHtml(order.amountLdc)} LDC</strong><p>${labels[order.status] || escapeHtml(order.status)}<br>${escapeHtml(order.orderNo)}${order.status === 'paid' ? `<br>${order.helperExpiresAt ? escapeHtml(helperExpiryText({ helperExpiresAt: order.helperExpiresAt })) : '永久有效'}` : ''}</p>
+            <strong>${order.planId === 'permanent' && order.helperExpiresAt ? '永久 Helper 分期' : escapeHtml(order.label)} · ${escapeHtml(order.amountLdc)} LDC</strong><p>${labels[order.status] || escapeHtml(order.status)}<br>${escapeHtml(order.orderNo)}${order.status === 'paid' ? `<br>${order.helperExpiresAt ? escapeHtml(helperExpiryText({ helperExpiresAt: order.helperExpiresAt })) : '永久有效'}` : ''}</p>
             ${order.status === 'pending' ? `${order.paymentUrl ? `<a class="helper-btn helper-btn-teal" href="${escapeHtml(order.paymentUrl)}">继续付款</a>` : ''}<button type="button" class="helper-btn helper-btn-ghost" data-helper-query="${escapeHtml(order.orderNo)}">查询付款结果</button>` : ''}</div>`).join('');
-        renderHelperInstallment(result);
+        renderHelperInstallment(result, dynamicPlan, openOrder);
         const link = document.getElementById('helper-cdk-link');
         link.href = (authConfig && authConfig.cdkRegisterUrl) || `${SERVICE_ORIGINS[0]}/register-cdk`;
     }
 
-    function renderHelperInstallment(result) {
-        const contract = result.installment;
+    function renderHelperInstallment(result, plan, openOrder) {
+        const contract = result.installment?.status === 'active' ? result.installment : null;
         const box = document.getElementById('helper-installment');
-        const orders = document.getElementById('helper-installment-orders');
         const amount = document.getElementById('helper-installment-amount');
         const buy = document.getElementById('helper-installment-buy');
         const permanent = result.user.isRegistered && !result.user.helperExpiresAt;
-        if (contract && contract.status === 'active') {
-            box.hidden = false;
-            document.getElementById('helper-installment-note').innerText =
-                `已付 ${contract.paidLdc} / ${contract.totalLdc} LDC，剩余 ${contract.remainingLdc} LDC。` +
-                `当前有效至 ${contract.entitlementExpiresAt ? helperExpiryText({ helperExpiresAt: contract.entitlementExpiresAt }) : '待首期到账'}。` +
-                ' 全部付清后转为永久资格。';
-            amount.hidden = true;
-            buy.innerText = `支付下一期 ${contract.nextAmountLdc} LDC`;
-            orders.innerHTML = result.orders.filter((order) => order.installmentPlanId === contract.id).map((order) => `<div class="helper-account-card">
-                <strong>分期付款 · ${escapeHtml(order.amountLdc)} LDC</strong><p>${escapeHtml(labelsForHelperOrder(order.status))}<br>${escapeHtml(order.orderNo)}</p>
-                ${order.status === 'pending' ? `${order.paymentUrl ? `<a class="helper-btn helper-btn-teal" href="${escapeHtml(order.paymentUrl)}">继续付款</a>` : ''}<button type="button" class="helper-btn helper-btn-ghost" data-helper-query="${escapeHtml(order.orderNo)}">查询付款结果</button>` : ''}</div>`).join('');
+        box.hidden = permanent || result.user.isHelperRestricted || (!contract && (!plan?.enabled || plan.requiresProfileSync));
+        if (box.hidden) {
+            amount.value = '';
             return;
         }
-        orders.innerHTML = '';
-        const permanentPlan = result.plans.find((plan) => plan.id === 'permanent');
-        const openOrder = result.orders.some((order) => ['pending', 'paid_review'].includes(order.status));
-        box.hidden = permanent || result.user.isHelperRestricted || !permanentPlan || !permanentPlan.enabled || permanentPlan.requiresProfileSync;
-        amount.hidden = false;
-        document.getElementById('helper-installment-note').innerText = permanentPlan && permanentPlan.priceLdc
-            ? `永久 Helper 售价 ${permanentPlan.priceLdc} LDC。可先支付首期，后续按剩余金额补款；每次到账后按平台月卡价格折算有效期。`
-            : '暂无可用永久 Helper 售价。';
-        if (amount && !amount.value && permanentPlan && permanentPlan.priceLdc) {
-            amount.max = permanentPlan.priceLdc;
-            amount.placeholder = `最高 ${permanentPlan.priceLdc}`;
+        const limit = contract ? contract.remainingLdc : plan.priceLdc;
+        if (amount.max !== limit || openOrder) amount.value = '';
+        amount.max = limit;
+        amount.placeholder = `0.01 至 ${limit}`;
+        amount.disabled = !!(openOrder || result.registrationGate?.blocked || !plan?.enabled);
+        buy.disabled = amount.disabled;
+        buy.innerText = openOrder ? '请先处理已有订单' : '确认本次付款';
+        const progress = contract
+            ? `已付 ${contract.paidLdc} / ${contract.totalLdc} LDC，剩余 ${limit} LDC。${helperExpiryText(result.user)}`
+            : `永久 Helper 总价 ${limit} LDC。每次自选金额，次数不限。`;
+        document.getElementById('helper-installment-note').innerText = `${progress}\n每笔到账后按金额延长有效期，付清即转永久。`;
+        const preview = document.getElementById('helper-installment-preview');
+        if (openOrder) {
+            preview.innerText = openOrder.status === 'paid_review' ? '已有付款待管理员核对，请勿重复支付。'
+                : `已有 ${openOrder.amountLdc} LDC 待付订单。如需更改金额，请等待订单过期并查询付款结果。`;
+        } else if (amount.disabled) {
+            preview.innerText = '当前暂停购买。';
+        } else {
+            previewHelperInstallment();
         }
-        buy.innerText = '创建分期并支付首期';
-        buy.disabled = openOrder || !permanentPlan || permanentPlan.requiresProfileSync;
     }
 
-    function labelsForHelperOrder(status) {
-        return { pending: '待付款 / 待确认', paid: '已到账', expired: '已关闭并释放', failed: '失败',
-            paid_review: '已付款，待管理员核对', refunded: '已记录外部退款' }[status] || status;
+    function previewHelperInstallment() {
+        const input = document.getElementById('helper-installment-amount');
+        const preview = document.getElementById('helper-installment-preview');
+        const raw = input.value.trim();
+        const amount = Number(raw);
+        const limit = Number(input.max);
+        if (!/^\d+(?:\.\d{1,2})?$/.test(raw) || !(amount > 0 && amount <= limit)) {
+            preview.innerText = `请输入 0.01 至 ${input.max} LDC，最多两位小数。`;
+            return null;
+        }
+        if (amount === limit) {
+            preview.innerText = '本次付清，到账后即为永久 Helper。';
+        } else {
+            const contract = helperShopState.installment;
+            const monthly = helperShopState.plans.find((plan) => plan.id === 'monthly');
+            const days = contract?.monthlyDays ?? monthly?.monthlyQuote?.totalDays;
+            const price = contract?.monthlyPriceLdc ?? monthly?.basePriceLdc;
+            const seconds = Math.round(amount * days * 86400 / price);
+            const duration = [Math.floor(seconds / 86400), Math.floor(seconds / 3600) % 24, Math.floor(seconds / 60) % 60, seconds % 60]
+                .map((value, index) => value ? `${value} ${['天', '小时', '分钟', '秒'][index]}` : '').filter(Boolean).join(' ');
+            const extension = duration ? `预计延长 ${duration}` : '按月卡标准延长有效期';
+            preview.innerText = `${extension}，到账后还需支付 ${(limit - amount).toFixed(2)} LDC。`;
+        }
+        return { raw, summary: preview.innerText };
     }
 
     async function buyHelperInstallment() {
         if (helperPurchaseBusy || !helperShopState) return;
         const plan = helperShopState.plans.find((item) => item.id === 'permanent');
-        if (!plan) return;
-        if (plan.requiresProfileSync) return helperShopMessage('请先同步 Linux.do 活跃度，计算永久售价。');
-        if (!document.getElementById('helper-shop-consent').checked) return helperShopMessage('请先阅读并勾选风险提示和使用承诺。');
+        if (!plan || document.getElementById('helper-installment-buy').disabled) return;
         const contract = helperShopState.installment;
         const active = contract && contract.status === 'active';
-        const raw = active ? contract.nextAmountLdc : document.getElementById('helper-installment-amount').value;
-        const amount = Number(raw);
-        const confirmText = active
-            ? `支付分期余款 ${raw} LDC？到账后按已付比例更新 Helper 有效期。`
-            : `创建永久 Helper 分期，首期支付 ${raw} LDC？后续每期金额为剩余应付，全部付清后才转为永久资格。`;
-        if (!window.confirm(confirmText)) return;
+        if (!active && plan.requiresProfileSync) return helperShopMessage('请先同步 Linux.do 活跃度，计算永久售价。');
+        const payment = previewHelperInstallment();
+        if (!payment) return document.getElementById('helper-installment-amount').focus();
+        if (!document.getElementById('helper-shop-consent').checked) return helperShopMessage('请先阅读并勾选风险提示和使用承诺。');
+        if (!window.confirm(`本次支付 ${payment.raw} LDC。${payment.summary}\n确认继续？`)) return;
         helperPurchaseBusy = true;
         try {
             helperShopMessage('正在创建分期付款订单...');
             const result = await callAPI('POST', '/helper/orders', {
                 planId: 'permanent',
-                expectedPriceLdc: active ? contract.nextAmountLdc : String(amount),
+                expectedPriceLdc: active ? contract.remainingLdc : plan.priceLdc,
                 installment: true,
-                ...(active ? {} : { installmentAmountLdc: String(amount) }),
+                installmentAmountLdc: payment.raw,
                 ...(!active && helperPricingState ? helperPricingState : {}),
                 riskAcknowledged: true,
                 riskNoticeVersion: helperShopState.riskNoticeVersion,
             });
-            if (result && result.paymentUrl && result.order && result.order.status === 'pending') {
+            if (result?.paymentUrl && result.order?.status === 'pending') {
+                if (result.order.planId !== 'permanent' || Number(result.order.amountLdc) !== Number(payment.raw)) {
+                    await refreshHelperShop();
+                    return helperShopMessage('待付订单与本次确认不一致，已停止跳转。请核对原订单。');
+                }
                 stopHelper();
                 window.location.href = result.paymentUrl;
                 return;
@@ -4890,6 +4914,11 @@
             await refreshMe();
         }
         await startHelperRegistration();
+        if (result?.order?.status === 'paid' && result.order.planId === 'permanent' && result.order.helperExpiresAt) {
+            const contract = helperShopState?.installment;
+            const balance = contract ? `剩余 ${contract.remainingLdc} LDC，可随时继续付款。` : '';
+            return helperShopMessage(`分期付款 ${result.order.amountLdc} LDC 已到账，${helperExpiryText(result.order)}。${balance}`);
+        }
         helperShopMessage(result && result.order ? (result.order.status === 'paid' ? `${result.order.label}购买成功，资格已生效。` : result.order.status === 'paid_review' ? '付款已收到，但订单名额曾释放。请联系管理员核对或退款，勿重复支付。' : result.order.status === 'expired' ? '网关确认订单不存在，库存已释放，可以重新购买。' : '暂未确认付款，订单和库存仍保留。可继续付款或稍后查询。') : getPayloadErrorText(result, '查询失败，请稍后重试。'));
     }
 

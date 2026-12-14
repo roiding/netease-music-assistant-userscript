@@ -42,6 +42,11 @@ buying permanent access. The userscript reads the profile in the signed-in
 Linux.do popup and transfers it through local Tampermonkey storage; no separate
 register storefront is needed. Daily/weekly/monthly prices remain admin-configured
 and do not require profile sync. Existing pending orders keep their locked amount.
+From 4.12.12, choose any amount from 0.01 LDC to the remaining permanent price
+on each payment. The panel previews the extra time and outstanding balance.
+There is no payment schedule or installment count. The first order locks the
+price and monthly conversion rate. Further payments need no new profile sync.
+After full payment, permanent access takes effect automatically.
 Read and confirm the risk notice before buying. From 3.9.1 onward, the panel
 shop has no embedded Cloudflare verification widget. Other redemption pages
 retain their existing verification. If payment creation is uncertain, use the retained order's query action
@@ -281,7 +286,7 @@ stops rather than claiming success or retrying publication. Task credit still
 requires real-account verification. Automatic deletion and automatic WEAPI VIP
 claiming are implemented locally but still need a real logged-in browser
 verification; the claim path has only synthetic encryption/response tests. The
-local candidate is 4.12.11; the backend minimum is 4.12.10. These changes
+local candidate is 4.12.12 with a backend minimum of 4.12.10. These changes
 have not been published to Greasy Fork or deployed to the Worker.
 
 ### Manual publishing and paid note library (4.12.0)
